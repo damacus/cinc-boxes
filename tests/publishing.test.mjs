@@ -6,6 +6,8 @@ import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { once } from "node:events";
+import { request } from "node:http";
+import { setTimeout as wait } from "node:timers/promises";
 import { openDatabase } from "../server/database.mjs";
 import { createObjectStore } from "../server/object-store.mjs";
 import { createRegistry } from "../server/index.mjs";
@@ -157,27 +159,78 @@ test("stock publishing can append an architecture, retry an upload and preserve 
   const identity = await (await api("/api/v2/authenticate", 200)).json();
   assert.equal(identity.user.username, namespace);
   await api("/api/v2/authenticate", 401, "GET", undefined, false);
+  const db = await openDatabase(database);
+  t.after(() => db.close());
   const boxAttributes = { username: namespace, name: "fixture" };
   await api("/api/v2/boxes", 422, "POST", { box: { ...boxAttributes, is_private: true } });
   const created = await (await api("/api/v2/boxes", 201, "POST", { box: boxAttributes })).json();
   assert.ok(created.created_at);
-  await api(`${box}/versions`, 201, "POST", { version: { version: "1.0.0" } });
+  const reused = await (await api("/api/v2/boxes", 200, "POST", { box: boxAttributes })).json();
+  assert.equal(reused.created_at, created.created_at);
+  const versionAttributes = { version: { version: "1.0.0" } };
+  await api(`${box}/versions`, 201, "POST", versionAttributes);
+  await api(`${box}/versions`, 200, "POST", versionAttributes);
 
-  async function upload(architecture, bytes, expected) {
-    const { upload_path: url } = await (await api(`${version}/provider/virtualbox/${architecture}/upload`, 200)).json();
+  async function uploadLink(architecture, target = version) {
+    const { upload_path: url } = await (await api(`${target}/provider/virtualbox/${architecture}/upload`, 200)).json();
     assert.equal(new URL(url).origin, "http://localhost");
-    await api(new URL(url).pathname, expected, "PUT", bytes, false);
-    await api(new URL(url).pathname, 404, "PUT", bytes, false);
+    return new URL(url).pathname;
+  }
+  async function upload(architecture, bytes, expected, target) {
+    const link = await uploadLink(architecture, target);
+    await api(link, expected, "PUT", bytes, false);
+    await api(link, 404, "PUT", bytes, false);
+  }
+
+  async function withStreamingUpload(architecture, bytes, target, use) {
+    const link = await uploadLink(architecture, `${box}/version/${target}`);
+    const stream = request(origin + link, { method: "PUT", headers: { "Content-Length": bytes.length } });
+    const responseStatus = new Promise((resolve, reject) => {
+      stream.once("response", response => {
+        response.resume();
+        resolve(response.statusCode);
+      });
+      stream.once("error", reject);
+    });
+    // A failed assertion may close the request before awaiting its response.
+    void responseStatus.catch(() => {});
+    const firstChunk = 512;
+    stream.write(bytes.subarray(0, firstChunk));
+    try {
+      const deadline = performance.now() + 5_000;
+      let session;
+      do {
+        const response = await db.query(`SELECT id FROM upload_sessions WHERE box_name=$1 AND version=$2
+          AND architecture=$3 AND stock_upload AND status='open'`, [name, target, architecture]);
+        [session] = response.rows;
+        if (session) break;
+        await wait(25);
+      } while (performance.now() < deadline);
+      assert.ok(session, "the streaming upload acquired its session");
+      await use(session.id, async () => {
+        stream.end(bytes.subarray(firstChunk));
+        return responseStatus;
+      });
+    } finally {
+      stream.destroy();
+    }
   }
 
   const arm = archive("arm64", 1024);
   const amd = archive("amd64", 9 * 1024 ** 2);
   await api(`${version}/providers`, 201, "POST", { provider: { name: "virtualbox", architecture: "arm64", default_architecture: false } });
-  await upload("arm64", arm, 200);
-  await api(publicMetadata, 404, "GET", undefined, false);
-  await api(`${version}/release`, 200, "PUT");
   await api(`${version}/providers`, 201, "POST", { provider: { name: "virtualbox", architecture: "amd64", default_architecture: true } });
-  await upload("amd64", amd, 200);
+  await withStreamingUpload("amd64", amd, "1.0.0", async (_id, finish) => {
+    await upload("arm64", arm, 200);
+    await api(publicMetadata, 404, "GET", undefined, false);
+    const releaseParameters = new URLSearchParams({ box: name, version: "1.0.0" });
+    await api(`/api/publish/release?${releaseParameters}`, 409, "POST");
+    await api(`${version}/release`, 200, "PUT");
+    const { versions: [first] } = await (await api(publicMetadata, 200, "GET", undefined, false)).json();
+    assert.deepEqual(first.providers.map(provider => provider.architecture), ["arm64"]);
+    assert.equal(await finish(), 200);
+    await api(`${version}/release`, 200, "PUT");
+  });
   await upload("arm64", arm, 200);
   await upload("arm64", archive("arm64", 8192), 409);
   const { versions: [release] } = await (await api(publicMetadata, 200, "GET", undefined, false)).json();
@@ -188,4 +241,18 @@ test("stock publishing can append an architecture, retry an upload and preserve 
     const downloaded = await api(new URL(provider.url).pathname, 200, "GET", undefined, false);
     assert.equal(digest(Buffer.from(await downloaded.arrayBuffer())), provider.checksum);
   }
+
+  const next = `${box}/version/1.0.1`;
+  await api(`${box}/versions`, 201, "POST", { version: { version: "1.0.1" } });
+  await api(`${next}/providers`, 201, "POST", { provider: { name: "virtualbox", architecture: "arm64" } });
+  await withStreamingUpload("arm64", arm, "1.0.1", async (id, finish) => {
+    await upload("arm64", arm, 409, next);
+    // Simulate the heartbeat loss from a dead replica without delaying CI.
+    await db.query("UPDATE upload_sessions SET last_activity=clock_timestamp()-interval '91 seconds' WHERE id=$1", [id]);
+    await upload("arm64", arm, 200, next);
+    assert.equal(await finish(), 410, "a late writer cannot complete an expired session");
+    await api(`${next}/release`, 200, "PUT");
+    const { rows: [abandoned] } = await db.query("SELECT status FROM upload_sessions WHERE id=$1", [id]);
+    assert.equal(abandoned.status, "abandoned");
+  });
 });

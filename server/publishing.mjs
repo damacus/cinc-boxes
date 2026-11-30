@@ -9,7 +9,8 @@ const versionPattern = /^\d{1,9}\.\d{1,9}\.\d{1,9}$/;
 const checksumPattern = /^[a-f0-9]{64}$/;
 const uploadLimit = 32 * 1024 ** 3;
 const partSize = 8 * 1024 ** 2;
-const inactivity = "24 hours";
+const stockHeartbeatMs = 15_000;
+const activeSince = "statement_timestamp() - CASE WHEN stock_upload THEN interval '90 seconds' ELSE interval '24 hours' END";
 const uuid = /^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/;
 
 export const artifactKey = checksum => `artifacts/${checksum}.box`;
@@ -97,7 +98,7 @@ export function publishing({ database, storage, tar }) {
   async function getSession(client, id, digest, lock = false) {
     if (!uuid.test(id)) problem(404, "Upload session not found.");
     const { rows } = await client.query(
-      `SELECT * FROM upload_sessions WHERE id=$1${lock ? " FOR UPDATE" : ""}`, [id],
+      `SELECT *, last_activity >= ${activeSince} AS active FROM upload_sessions WHERE id=$1${lock ? " FOR UPDATE" : ""}`, [id],
     );
     const session = rows[0];
     if (!session) problem(404, "Upload session not found.");
@@ -138,16 +139,17 @@ export function publishing({ database, storage, tar }) {
         if (expected !== null && expected !== existing.sha256) problem(409, "That variant already references different bytes.");
         return { status: 200, value: sessionInfo({ id: null, status: "completed", sha256: existing.sha256 }) };
       }
-      if (release.status !== "draft" && !(stockUpload && release.status === "published")) problem(409, "This release can no longer accept variants.");
+      if (release.status !== "draft" && !stockUpload) problem(409, "This release can no longer accept variants.");
       const current = (await client.query(`SELECT * FROM upload_sessions WHERE ${match}
-        AND status IN ('open','completing') AND last_activity >= now() - interval '${inactivity}' FOR UPDATE`, identity)).rows[0];
+        AND status IN ('open','completing') AND last_activity >= ${activeSince} FOR UPDATE`, identity)).rows[0];
       if (current) {
-        if (stockUpload || current.stock_upload || Number(current.bytes) !== bytes || current.expected_sha256 !== expected) problem(409, "An upload for a different archive is in progress.");
-        await client.query("UPDATE upload_sessions SET last_activity=now() WHERE id=$1", [current.id]);
+        if (stockUpload || current.stock_upload) problem(409, "An upload for this variant is in progress. Try again after it completes or expires.");
+        if (Number(current.bytes) !== bytes || current.expected_sha256 !== expected) problem(409, "An upload for a different archive is in progress.");
+        await client.query("UPDATE upload_sessions SET last_activity=clock_timestamp() WHERE id=$1", [current.id]);
         return { status: 200, value: sessionInfo(current, await partList(client, current.id)) };
       }
       await client.query(`UPDATE upload_sessions SET status='abandoned' WHERE ${match}
-        AND status IN ('open','completing') AND last_activity < now() - interval '${inactivity}'`, identity);
+        AND status IN ('open','completing') AND last_activity < ${activeSince}`, identity);
       const id = randomUUID();
       const key = `staging/${id}.box`;
       await client.query(`INSERT INTO upload_sessions
@@ -159,7 +161,7 @@ export function publishing({ database, storage, tar }) {
   }
 
   function ensureActive(session) {
-    if (session.status === "abandoned" || Date.now() - Date.parse(session.last_activity) >= 86400000) {
+    if (session.status === "abandoned" || !session.active) {
       problem(410, "This upload session has expired. Start a new upload.");
     }
   }
@@ -176,7 +178,7 @@ export function publishing({ database, storage, tar }) {
       if (!session.upload_id) {
         const [existing] = await storage.listMultipart(session.staging_key);
         session.upload_id = existing ?? await storage.createMultipart(session.staging_key);
-        await client.query("UPDATE upload_sessions SET upload_id=$2, last_activity=now() WHERE id=$1", [id, session.upload_id]);
+        await client.query("UPDATE upload_sessions SET upload_id=$2, last_activity=clock_timestamp() WHERE id=$1", [id, session.upload_id]);
       }
       return bytes;
     });
@@ -187,7 +189,7 @@ export function publishing({ database, storage, tar }) {
       const etag = await storage.uploadPart(session.staging_key, session.upload_id, number, request, claim);
       await client.query(`INSERT INTO upload_parts (session_id, part_number, etag, bytes) VALUES ($1,$2,$3,$4)
         ON CONFLICT (session_id, part_number) DO UPDATE SET etag=EXCLUDED.etag, bytes=EXCLUDED.bytes`, [id, number, etag, claim]);
-      await client.query("UPDATE upload_sessions SET last_activity=now() WHERE id=$1", [id]);
+      await client.query("UPDATE upload_sessions SET last_activity=clock_timestamp() WHERE id=$1", [id]);
       return { partNumber: number, bytes: claim };
     });
   }
@@ -201,7 +203,7 @@ export function publishing({ database, storage, tar }) {
       ensureActive(session);
       const parts = await partList(client, id);
       if (parts.length !== Math.ceil(Number(session.bytes) / partSize)) problem(409, "Upload all parts before completing.");
-      await client.query("UPDATE upload_sessions SET status='completing', last_activity=now() WHERE id=$1", [id]);
+      await client.query("UPDATE upload_sessions SET status='completing', last_activity=clock_timestamp() WHERE id=$1", [id]);
     });
     try {
       return await db.transaction(async client => {
@@ -209,7 +211,7 @@ export function publishing({ database, storage, tar }) {
         const session = await getSession(client, id, digest, true);
         if (session.status === "completed") return sessionInfo(session);
         ensureActive(session);
-        if (release.status !== "draft" && !(session.stock_upload && release.status === "published")) problem(409, "This release can no longer accept variants.");
+        if (release.status !== "draft" && !session.stock_upload) problem(409, "This release can no longer accept variants.");
         const parts = await partList(client, id);
         if (!await storage.stat(session.staging_key)) {
           await storage.finishMultipart(session.staging_key, session.upload_id, parts);
@@ -228,7 +230,7 @@ export function publishing({ database, storage, tar }) {
           (box_name,version,provider,architecture,sha256,checksum_origin,source_url,attestation,pending_publication)
           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`, [session.box_name, session.version, session.provider, session.architecture,
           verified.sha256, session.checksum_origin, session.source_url, session.attestation, release.status === "published"]);
-        await client.query("UPDATE upload_sessions SET status='completed', sha256=$2, last_activity=now() WHERE id=$1", [id, verified.sha256]);
+        await client.query("UPDATE upload_sessions SET status='completed', sha256=$2, last_activity=clock_timestamp() WHERE id=$1", [id, verified.sha256]);
         return sessionInfo({ ...session, status: "completed", sha256: verified.sha256 });
       });
     } catch (error) {
@@ -277,7 +279,7 @@ export function publishing({ database, storage, tar }) {
     });
   }
 
-  async function requestRelease(db, digest, name, version) {
+  async function requestRelease(db, digest, name, version, { allowStockUploads = false } = {}) {
     await db.transaction(async client => {
       await authorised(client, namespaceOf(name), digest);
       const release = await releaseRow(client, name, version);
@@ -285,8 +287,11 @@ export function publishing({ database, storage, tar }) {
       const identity = [name, version];
       const result = await client.query("SELECT 1 FROM variants WHERE box_name=$1 AND version=$2 LIMIT 1", identity);
       if (!result.rowCount) problem(409, "Upload and verify at least one variant before publishing.");
+      // Verified variants can go live while other stock uploads are still streaming.
+      // Those uploads append their variants after verification under the same release lock.
       const active = await client.query(`SELECT 1 FROM upload_sessions WHERE box_name=$1 AND version=$2
-        AND status IN ('open','completing') AND last_activity >= now() - interval '${inactivity}' LIMIT 1`, identity);
+        AND status IN ('open','completing') AND last_activity >= ${activeSince}
+        AND (NOT $3::boolean OR NOT stock_upload) LIMIT 1`, [...identity, allowStockUploads]);
       if (active.rowCount) problem(409, "Complete active uploads before publishing.");
       await client.query("UPDATE releases SET status='publishing', released_at=now() WHERE box_name=$1 AND version=$2", identity);
     });
@@ -305,7 +310,7 @@ export function publishing({ database, storage, tar }) {
     for (let count = 0; count < 20; count++) {
       const found = await db.transaction(async client => {
         const { rows } = await client.query(`SELECT * FROM upload_sessions WHERE cleaned_at IS NULL
-          AND (status IN ('completed','abandoned') OR last_activity < now() - interval '${inactivity}')
+          AND (status IN ('completed','abandoned') OR last_activity < ${activeSince})
           ORDER BY last_activity LIMIT 1 FOR UPDATE SKIP LOCKED`);
         const stale = rows[0];
         if (!stale) return false;
@@ -321,20 +326,23 @@ export function publishing({ database, storage, tar }) {
     }
   }
 
-  async function createBox(db, digest, { name, description }) {
+  async function createBox(db, digest, { name, description }, { reuseExisting = false } = {}) {
     const namespace = namespaceOf(name);
     if (typeof description !== "string" || !description.trim() || description.length > 250) problem(400, "Enter a description of up to 250 characters.");
     return db.transaction(async client => {
       await authorised(client, namespace, digest);
       const result = await client.query(`INSERT INTO boxes (name,namespace,description) VALUES ($1,$2,$3)
         ON CONFLICT DO NOTHING RETURNING name,description,created_at`, [name, namespace, description.trim()]);
-      if (!result.rowCount) problem(409, "That box already exists.");
-      const [row] = result.rows;
-      return { status: 201, value: { name: row.name, description: row.description, createdAt: row.created_at, versions: [] } };
+      const [row] = reuseExisting && !result.rowCount
+        ? (await client.query("SELECT name,description,created_at FROM boxes WHERE name=$1", [name])).rows
+        : result.rows;
+      if (!row) problem(409, "That box already exists.");
+      return { status: result.rowCount ? 201 : 200,
+        value: { name: row.name, description: row.description, createdAt: row.created_at, versions: [] } };
     });
   }
 
-  async function createVersion(db, digest, name, { version, notes = "" }) {
+  async function createVersion(db, digest, name, { version, notes = "" }, { reuseExisting = false } = {}) {
     const namespace = namespaceOf(name);
     if (typeof version !== "string" || !versionPattern.test(version)) problem(400, "Use a three-component numeric Vagrant version.");
     if (typeof notes !== "string" || notes.length > 2000) problem(400, "Release notes must be at most 2,000 characters.");
@@ -344,8 +352,11 @@ export function publishing({ database, storage, tar }) {
       if (!existing.rowCount) problem(404, "Box not found.");
       const { rows } = await client.query(`INSERT INTO releases (box_name,version,notes) VALUES ($1,$2,$3)
         ON CONFLICT DO NOTHING RETURNING *`, [name, version, notes.trim()]);
-      if (!rows[0]) problem(409, "That version already exists.");
-      return { status: 201, value: versionState(rows[0]) };
+      const [row] = reuseExisting && !rows.length
+        ? (await client.query("SELECT * FROM releases WHERE box_name=$1 AND version=$2", [name, version])).rows
+        : rows;
+      if (!row) problem(409, "That version already exists.");
+      return { status: rows.length ? 201 : 200, value: versionState(row) };
     });
   }
 
@@ -397,7 +408,15 @@ export function publishing({ database, storage, tar }) {
         let offset = 0;
         let number = 1;
         let received = 0;
+        let heartbeat = performance.now();
         for await (const chunk of request) {
+          // Slow connections can take longer than a lease to fill a storage part.
+          if (performance.now() - heartbeat >= stockHeartbeatMs) {
+            const renewed = await db.query(`UPDATE upload_sessions SET last_activity=clock_timestamp()
+              WHERE id=$1 AND status='open' AND last_activity >= ${activeSince}`, [id]);
+            if (!renewed.rowCount) problem(410, "This upload session has expired. Start a new upload.");
+            heartbeat = performance.now();
+          }
           received += chunk.length;
           if (received > bytes) problem(400, "Upload exceeds the declared length.");
           let cursor = 0;
@@ -409,6 +428,7 @@ export function publishing({ database, storage, tar }) {
             const part = Readable.from([buffer]);
             part.headers = { "content-type": "application/octet-stream", "content-length": String(buffer.length) };
             await uploadPart(db, digest, id, number++, part);
+            heartbeat = performance.now();
             offset = 0;
             const remaining = bytes - (number - 1) * partSize;
             if (remaining > 0) buffer = Buffer.allocUnsafe(Math.min(partSize, remaining));
@@ -422,7 +442,7 @@ export function publishing({ database, storage, tar }) {
       throw error;
     }
     const { rows: [release] } = await db.query("SELECT status FROM releases WHERE box_name=$1 AND version=$2", [name, version]);
-    if (release?.status === "published") await publish(db, name, version);
+    if (release && release.status !== "draft") await publish(db, name, version);
   }
 
   const stockRoute = vagrantPublishing({

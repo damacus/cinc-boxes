@@ -28,6 +28,12 @@ jobs:
       - run: docker compose config --quiet
       - name: Start the assembled registry
         run: docker compose up --build --wait --wait-timeout 180
+      - name: Run registry integration tests
+        run: |
+          docker compose run --rm --no-deps -v "$PWD/tests:/app/tests:ro" registry sh -ec '
+            export BOX_TEST_DATABASE_URL="$DATABASE_URL" BOX_TEST_S3=1
+            node --test --test-concurrency=1 tests/database.test.mjs tests/object-store.test.mjs tests/publishing.test.mjs
+          '
       - name: Smoke-test catalogue and bundled documentation
         run: |
           node --input-type=module <<'NODE'

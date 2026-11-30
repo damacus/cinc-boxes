@@ -111,6 +111,12 @@ together, and test restoring them together. Set an S3 lifecycle rule for
 abandoned multipart uploads with `scripts/configure-bucket.mjs` or your
 object-store tooling.
 
+Stock Vagrant uploads renew a 90-second lease while they stream. If a replica
+dies mid-upload, wait for the lease to expire and rerun the publish command to
+get a fresh upload link. Browser uploads retain their 24-hour resume window.
+Bento jobs can upload different architectures of the same version in parallel.
+Each verified archive becomes downloadable after publication.
+
 ## Build the documentation
 
 From `docs/site`, run `bundle install` and

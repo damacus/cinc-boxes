@@ -87,8 +87,8 @@ export function vagrantPublishing({
       publicOnly(box);
       const name = `${box.username}/${box.name}`;
       const description = box.short_description || box.description || name;
-      const { value } = await createBox(db, digest, { name, description });
-      return success(boxResponse(value, []), 201);
+      const { status, value } = await createBox(db, digest, { name, description }, { reuseExisting: true });
+      return success(boxResponse(value, []), status);
     }
 
     if (resource !== "box" || path.length < 2) problem(404, "Vagrant publishing route not found.");
@@ -111,12 +111,14 @@ export function vagrantPublishing({
     }
     if (subresource === "versions" && path.length === 3 && method === "POST") {
       const data = await resourcePayload(request, readJson, "version");
-      const { value } = await createVersion(db, digest, name, { version: data.version, notes: data.description });
-      return success({ version: value.version, status: "unreleased", description: value.notes, created_at: value.createdAt, providers: [] }, 201);
+      const { status, value } = await createVersion(db, digest, name,
+        { version: data.version, notes: data.description }, { reuseExisting: true });
+      return success({ version: value.version, status: value.state === "published" ? "active" : "unreleased",
+        description: value.notes, created_at: value.createdAt, providers: [] }, status);
     }
     if (subresource !== "version") problem(404, "Vagrant publishing route not found.");
     if (action === "release" && path.length === 5 && method === "PUT") {
-      await requestRelease(db, digest, name, version);
+      await requestRelease(db, digest, name, version, { allowStockUploads: true });
       return success({ version, status: "active" });
     }
     if (path.length === 4 && method === "PUT") {
