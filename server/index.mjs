@@ -149,6 +149,10 @@ export function createRegistry(env = process.env) {
     const url = new URL(request.url, origin);
     const { pathname } = url;
     if (pathname.startsWith("/api/publish/")) {
+      if (request.method === "POST" && /^\/api\/publish\/uploads\/[^/]+\/complete$/.test(pathname)) {
+        // Finalisation reads and verifies the full archive before returning JSON.
+        response.setTimeout(35 * 60 * 1000);
+      }
       const result = await publisher.route(request, url, readJson);
       return json(response, result.status, result.value);
     }
