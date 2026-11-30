@@ -18,8 +18,8 @@
     "hash-wasm": "^4.13.0",
     "lucide-react": "^1.41.0",
     "pg": "^8.23.1",
-    "react": "19.2.0",
-    "react-dom": "19.2.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
     "vite": "6.4.6"
   },
   "license": "Apache-2.0"
