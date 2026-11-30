@@ -6,7 +6,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{ resource.data.title | escape }} · {{ site.title | escape }}</title>
   <meta name="description" content="{{ resource.data.description | default: site.description | escape }}">
-  <link rel="stylesheet" href="{{ '/assets/cinc/theme.css' | relative_url }}">
+  <link rel="stylesheet" href="{{ '/assets/cinc/theme.css' | relative_url }}?v={{ site.data.cinc_theme_css_digest }}">
   <link rel="icon" href="{{ '/assets/cinc/mark.png' | relative_url }}">
 </head>
 <body>

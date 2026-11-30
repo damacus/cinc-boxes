@@ -38,6 +38,7 @@ jobs:
         run: |
           node --input-type=module <<'NODE'
           import assert from "node:assert/strict";
+          import { createHash } from "node:crypto";
 
           const origin = "http://127.0.0.1:4174";
           const catalogue = await fetch(origin + "/api/catalogue");
@@ -56,9 +57,31 @@ jobs:
             assert.match(await page.text(), /Cinc Boxes/);
           }
 
-          const asset = await fetch(origin + "/docs/assets/cinc/theme.css", { redirect: "manual" });
+          const adrIndex = await fetch(origin + "/docs/adr/");
+          assert.equal(adrIndex.status, 200);
+          const superseded = "/docs/adr/0010-serve-the-public-registry-under-boxes/";
+          const indexHtml = await adrIndex.text();
+          assert.ok(indexHtml.includes('href="' + superseded + '"'));
+          assert.ok(indexHtml.includes('<th scope="col">Status</th>'));
+          assert.ok(indexHtml.includes('data-status="accepted">Accepted</span>'));
+
+          const decision = await fetch(origin + superseded);
+          assert.equal(decision.status, 200);
+          const html = await decision.text();
+          const replacement = "../0016-propose-hosting-bento-boxes-at-cinc/";
+          assert.ok(html.includes('data-status="superseded">Superseded</span>'));
+          assert.ok(html.includes('by ADR 0016'));
+          assert.doesNotMatch(html, /href="\/docs\/adr\/" aria-current="page"/);
+          assert.ok(html.includes('href="' + replacement + '"'));
+          assert.equal((await fetch(new URL(replacement, decision.url))).status, 200);
+
+          const stylesheet = indexHtml.match(/href="(\/docs\/assets\/cinc\/theme\.css\?v=([0-9a-f]{64}))"/);
+          assert.ok(stylesheet, "The docs must link to a content-versioned stylesheet");
+          const [, assetPath, digest] = stylesheet;
+          const asset = await fetch(origin + assetPath, { redirect: "manual" });
           assert.equal(asset.status, 200);
           assert.match(asset.headers.get("content-type"), /^text\/css/);
+          assert.equal(createHash("sha256").update(Buffer.from(await asset.arrayBuffer())).digest("hex"), digest);
           assert.equal((await fetch(origin + "/docs/missing", { redirect: "manual" })).status, 404);
           NODE
       - if: failure()

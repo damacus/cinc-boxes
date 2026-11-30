@@ -1,3 +1,7 @@
+---
+status: accepted
+---
+
 # Support the stock Vagrant publisher
 
 Public launch includes the Vagrant Cloud API contract used by the stock `vagrant cloud publish` command configured for Cinc Boxes. Preserve compatibility for supported stock workflows through 1.0. Route compatible writes through the same namespace authorisation, archive verification, immutable variant identity and release publication rules used by the portal.

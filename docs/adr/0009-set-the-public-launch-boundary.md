@@ -1,3 +1,7 @@
+---
+status: accepted
+---
+
 # Set the public launch boundary
 
 Require an end-to-end trial on OSU Open Source Lab before launching Cinc Boxes publicly. Any fallback public host requires a separate decision. The public trial must exercise a fresh named Vagrant install and update at `https://boxes.cinc.sh`. Require a named Bento maintainer's documented sign-off on the exact seed inventory and the people authorised to publish under `bento/*` before public launch. [Hosting agreement](0016-propose-hosting-bento-boxes-at-cinc.md)

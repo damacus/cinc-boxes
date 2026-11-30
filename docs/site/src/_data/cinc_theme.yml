@@ -20,3 +20,6 @@ sidebar:
   - label: Architecture
     url: /architecture/
     section: architecture
+  - label: Decision records
+    url: /adr/
+    section: adr

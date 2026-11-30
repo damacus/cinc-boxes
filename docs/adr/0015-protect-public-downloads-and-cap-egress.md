@@ -1,3 +1,7 @@
+---
+status: accepted
+---
+
 # Protect public downloads and cap egress
 
 Leave catalogue browsing and search open. Require a signed-in browser session or a Cinc-issued download token for Vagrant metadata and every archive request, including HEAD and byte ranges. Keep stable, credential-free URLs so the stock Vagrant client can resume interrupted downloads and find updates.
