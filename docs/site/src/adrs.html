@@ -1,0 +1,16 @@
+---
+layout: cinc
+template_engine: liquid
+title: Architecture decision records
+permalink: /adr/
+section: adr
+---
+<ul>
+  {% assign records = collections.adr.resources | sort: "relative_url" %}
+  {% for record in records %}
+  <li>
+    <a href="{{ record.relative_url }}">ADR {{ record.data.adr_number | escape }} · {{ record.data.title | escape }}</a>
+    {% if record.data.status %}({{ record.data.status | escape }}){% endif %}
+  </li>
+  {% endfor %}
+</ul>

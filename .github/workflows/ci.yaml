@@ -50,6 +50,20 @@ jobs:
             assert.match(await page.text(), /Cinc Boxes/);
           }
 
+          const adrIndex = await fetch(origin + "/docs/adr/");
+          assert.equal(adrIndex.status, 200);
+          const superseded = "/docs/adr/0010-serve-the-public-registry-under-boxes/";
+          assert.ok((await adrIndex.text()).includes('href="' + superseded + '"'));
+
+          const decision = await fetch(origin + superseded);
+          assert.equal(decision.status, 200);
+          const html = await decision.text();
+          const replacement = "../0016-propose-hosting-bento-boxes-at-cinc/";
+          assert.match(html, /superseded by ADR 0016/);
+          assert.doesNotMatch(html, /href="\/docs\/adr\/" aria-current="page"/);
+          assert.ok(html.includes('href="' + replacement + '"'));
+          assert.equal((await fetch(new URL(replacement, decision.url))).status, 200);
+
           const asset = await fetch(origin + "/docs/assets/cinc/theme.css", { redirect: "manual" });
           assert.equal(asset.status, 200);
           assert.match(asset.headers.get("content-type"), /^text\/css/);

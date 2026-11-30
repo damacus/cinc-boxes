@@ -6,6 +6,7 @@ on:
     paths:
       - .github/workflows/pages.yaml
       - docs/site/**
+      - docs/adr/**
       - themes/bridgetown_cinc_theme/**
   workflow_dispatch:
 

@@ -17,6 +17,8 @@
 !worker/
 !worker/index.js
 !docs/
+!docs/adr/
+!docs/adr/*.md
 !docs/site/
 !docs/site/Gemfile
 !docs/site/Gemfile.lock
