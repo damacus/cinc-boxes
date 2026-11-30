@@ -19,6 +19,8 @@ from the app's **Docs** link. [Local quickstart](docs/site/src/quickstart.md)
 
 ## Documentation
 
+[Read the published documentation](https://damacus.github.io/cinc-boxes/).
+
 - [Use a box with Vagrant or Test Kitchen](docs/site/src/use-a-box.md)
 - [Publish a box or import existing releases](docs/site/src/publish.md)
 - [Deploy with Compose or Helm](docs/site/src/deploy.md)
