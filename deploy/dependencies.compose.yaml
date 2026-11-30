@@ -1,0 +1,32 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: cinc_boxes
+      POSTGRES_DB: cinc_boxes
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set a disposable PostgreSQL password}
+    ports:
+      - "127.0.0.1:${BOX_DEV_POSTGRES_PORT:-49154}:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "cinc_boxes", "-d", "cinc_boxes"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+  rustfs:
+    image: rustfs/rustfs:1.0.0-alpha.90
+    environment:
+      RUSTFS_ADDRESS: ":9000"
+      RUSTFS_ACCESS_KEY: ${AWS_ACCESS_KEY_ID:?Set a disposable RustFS access key}
+      RUSTFS_SECRET_KEY: ${AWS_SECRET_ACCESS_KEY:?Set a disposable RustFS secret key}
+      RUSTFS_CONSOLE_ENABLE: "false"
+      RUSTFS_OBS_LOGGER_LEVEL: error
+    command: ["/data"]
+    ports:
+      - "127.0.0.1:${BOX_DEV_RUSTFS_PORT:-49190}:9000"
+    volumes:
+      - rustfs-data:/data
+volumes:
+  postgres-data:
+  rustfs-data:

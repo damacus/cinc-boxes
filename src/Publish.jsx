@@ -1,0 +1,144 @@
+import React, { useState } from "react";
+import { ArrowLeft, Upload } from "lucide-react";
+import { architectures, boxPath, providers } from "./catalog.js";
+
+import { publishRequest, uploadArchive } from "./publisher.js";
+
+function releaseState(version) {
+  return version?.state || (version?.releasedAt ? "published" : "draft");
+}
+
+const stateLabel = { draft: "Draft", publishing: "Publishing", published: "Published" };
+
+export function Publish() {
+  const [token, setToken] = useState("");
+  const [boxes, setBoxes] = useState(null);
+  const [name, setName] = useState("");
+  const [number, setNumber] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState("");
+  const [error, setError] = useState("");
+  const [progress, setProgress] = useState(null);
+  const box = boxes?.find(entry => entry.name === name);
+  const version = box?.versions.find(entry => entry.version === number);
+  const state = version && releaseState(version);
+  const params = { box: name, version: number };
+
+  async function act(action, message) {
+    setBusy(true);
+    setError("");
+    setStatus("");
+    try {
+      const outcome = await action();
+      setStatus(outcome || message);
+    } catch (failure) {
+      setError(failure.message);
+    } finally {
+      setBusy(false);
+      setProgress(null);
+    }
+  }
+
+  async function refresh() {
+    setBoxes(await publishRequest(token));
+  }
+
+  return <section className="interior publishing">
+    <a className="back" href="/"><ArrowLeft size={18} /> Discover boxes</a>
+    <h1>Publish boxes</h1>
+    <p className="lede">Create a box, upload provider builds, and publish a version to the catalogue.</p>
+    {error && <p className="feedback error" role="alert">{error}</p>}
+    {status && <p className="feedback success" role="status">{status}</p>}
+    {!boxes ? <form className="form-section" onSubmit={event => { event.preventDefault(); act(refresh, "Publisher access granted."); }}>
+      <h2>Maintainer access</h2>
+      <label>Publishing token<input type="password" value={token} onChange={event => setToken(event.target.value)} required autoComplete="off" /></label>
+      <button className="primary" disabled={busy}>Continue</button>
+    </form> : <div className="publish-grid">
+      <div>
+        <form className="form-section" onSubmit={event => {
+          event.preventDefault();
+          const payload = Object.fromEntries(new FormData(event.currentTarget));
+          act(async () => {
+            const created = await publishRequest(token, "POST", "boxes", {}, payload);
+            setBoxes(entries => [...entries, created]);
+            setName(created.name);
+            setNumber("");
+          }, "Box created.");
+        }}>
+          <h2>New box</h2>
+          <label>Namespace and name<input name="name" placeholder="bento/ubuntu-24.04" required maxLength={161} /></label>
+          <label>Description<input name="description" required maxLength={250} /></label>
+          <button className="primary" disabled={busy}>Create box</button>
+        </form>
+        <div className="form-section">
+          <label>Manage box<select value={name} disabled={busy} onChange={event => { setName(event.target.value); setNumber(""); }}>
+            <option value="">Choose a box</option>{boxes.map(entry => <option key={entry.name}>{entry.name}</option>)}</select></label>
+          {box && <form onSubmit={event => {
+            event.preventDefault();
+            const payload = Object.fromEntries(new FormData(event.currentTarget));
+            act(async () => {
+              const created = await publishRequest(token, "POST", "versions", { box: name }, payload);
+              setNumber(created.version);
+              await refresh();
+            }, "Draft version created.");
+          }}>
+            <h2>New version</h2>
+            <label>Version<input name="version" placeholder="1.0.0" pattern="[0-9]+\.[0-9]+\.[0-9]+" required /></label>
+            <label>Release notes<textarea name="notes" rows="3" maxLength={2000} /></label>
+            <button className="primary" disabled={busy}>Create draft</button>
+          </form>}
+        </div>
+      </div>
+      {box && <section className="form-section">
+        <h2>Version artifacts</h2>
+        <label>Version<select value={number} disabled={busy} onChange={event => setNumber(event.target.value)}>
+          <option value="">Choose a version</option>{box.versions.map(entry => <option key={entry.version} value={entry.version}>{entry.version} ({stateLabel[releaseState(entry)]})</option>)}</select></label>
+        {version && <>
+          {version.artifacts.length > 0 && <ul className="upload-list">{version.artifacts.map(item => <li key={`${item.provider}/${item.architecture}`}>{providers[item.provider]} · {item.architecture} <span>SHA-256 recorded</span></li>)}</ul>}
+          {state === "published" ? <a href={`/boxes/${boxPath(box.name)}`}>Open published box</a> : <>
+            {state === "draft" && <form key={`${name}/${number}`} onSubmit={event => {
+              event.preventDefault();
+              const form = event.currentTarget;
+              const { provider, architecture, file } = Object.fromEntries(new FormData(form));
+              if (!file.name.endsWith(".box") || !file.size) { setError("Choose a non-empty .box archive."); return; }
+              act(async () => {
+                let lastMessage;
+                const onProgress = (label, bytes) => {
+                  const percent = bytes === null ? null : Math.floor(bytes / file.size * 100);
+                  const message = percent === null ? label : `${label} · ${percent}%`;
+                  if (message !== lastMessage) {
+                    setProgress(message);
+                    lastMessage = message;
+                  }
+                };
+                await uploadArchive(token, params, { provider, architecture, file }, onProgress);
+                await refresh();
+                form.reset();
+              }, "Artifact uploaded and verified.");
+            }}>
+              <label>Provider<select name="provider" defaultValue="" disabled={busy} required><option value="" disabled>Choose a provider</option>
+                {Object.entries(providers).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
+              <label>Architecture<select name="architecture" defaultValue="amd64" disabled={busy}>{architectures.map(value => <option key={value}>{value}</option>)}</select></label>
+              <label>Box archive<input name="file" type="file" accept=".box" disabled={busy} required /></label>
+              <button className="secondary" disabled={busy}><Upload size={17} /> Upload or resume</button>
+              <p className="muted">Select the same file to resume an interrupted upload.</p>
+            </form>}
+            {state === "publishing" && <p role="status">Publishing is in progress. Retry to finish the release.</p>}
+            <button className="primary release" disabled={busy || version.artifacts.length === 0} onClick={() => act(async () => {
+              let release;
+              try {
+                release = await publishRequest(token, "POST", "release", params);
+              } catch (failure) {
+                await refresh().catch(() => {});
+                throw failure;
+              }
+              await refresh();
+              return releaseState(release) === "published" ? "Version published to the catalogue." : "Publication is in progress.";
+            })}>{state === "publishing" ? "Retry publication" : "Publish version"}</button>
+          </>}
+        </>}
+      </section>}
+    </div>}
+    {busy && <p className="publish-progress" role="status">{progress || "Working…"}</p>}
+  </section>;
+}

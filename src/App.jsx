@@ -1,0 +1,289 @@
+import React, { useEffect, useRef, useState } from "react";
+import { ArrowLeft, ArrowUpDown, Box, Check, ChevronDown, Copy, Cpu, Download, Layers3, Search, X } from "lucide-react";
+import { architectures, boxPath, catalogueRows, examples, formatDate, kitchenSupport, providers } from "./catalog.js";
+import { Publish } from "./Publish.jsx";
+
+const featuredProviders = ["virtualbox", "vmware_desktop", "parallels", "libvirt", "qemu"];
+const providerOptions = [...featuredProviders, ...Object.keys(providers).filter(provider => !featuredProviders.includes(provider))];
+const sortOptions = [["recent", "Recently released"], ["name", "Box name"]];
+const pageSize = 20;
+const maxSearchLength = 200;
+
+function useCatalogueResource(url, delay = 0) {
+  const [attempt, retry] = useState(0);
+  const [result, setResult] = useState(null);
+
+  useEffect(() => {
+    if (!url) return;
+    const controller = new AbortController();
+    async function read() {
+      try {
+        const response = await fetch(url, { signal: controller.signal });
+        if (!response.ok && response.status !== 404) throw new Error("Could not load boxes.");
+        const data = response.ok ? await response.json() : null;
+        if (!controller.signal.aborted) setResult({ url, attempt, data });
+      } catch {
+        if (!controller.signal.aborted) setResult({ url, attempt, failed: true });
+      }
+    }
+    const timer = setTimeout(read, delay);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [url, delay, attempt]);
+
+  return {
+    result: result?.url === url && result.attempt === attempt ? result : null,
+    retry: () => retry(value => value + 1),
+  };
+}
+
+export function App() {
+  const path = window.location.pathname;
+  const demo = import.meta.env.DEV && new URLSearchParams(window.location.search).has("demo");
+  const home = demo ? "/?demo" : "/";
+  const detail = /^\/boxes\/([^/]+\/[^/]+)$/.exec(path)?.[1];
+  return <>
+    <a className="skip" href="#main">Skip to content</a>
+    <header className="site-header">
+      <a className="wordmark" href="https://cinc.sh/"><img src="/cinc.png" alt="" /><span>Cinc</span></a>
+      <a className="site-title" href={home}>Cinc Boxes</a>
+      <nav aria-label="Main navigation">
+        <a href="https://cinc.sh/docs/test-kitchen/">Docs</a>
+        <a href="/publish" aria-current={path === "/publish" ? "page" : undefined}>Publish</a>
+      </nav>
+    </header>
+    <main id="main">
+      {path === "/publish" ? <Publish />
+        : path === "/" ? <Catalogue demo={demo} />
+        : detail ? <BoxPage path={detail} demo={demo} home={home} />
+        : <BoxNotFound home={home} />}
+    </main>
+  </>;
+}
+
+function BoxNotFound({ home }) {
+  return <><h1>Box not found</h1><a href={home}>Back to catalogue</a></>;
+}
+
+function BoxPage({ path, demo, home }) {
+  const { result, retry } = useCatalogueResource(demo ? null : `/api/catalogue/${path}`);
+  const example = demo && examples.find(box => boxPath(box.name) === path);
+  if (!demo && !result) return <p role="status">Loading box…</p>;
+  if (result?.failed) return <LoadError retry={retry}>The box could not load.</LoadError>;
+  const box = example || result?.data;
+  return box ? <Details box={box} home={home} /> : <BoxNotFound home={home} />;
+}
+
+function LoadError({ children, retry }) {
+  return <p className="catalogue-status" role="alert">{children} <button className="text-button" onClick={retry}>Try again</button></p>;
+}
+
+function Catalogue({ demo }) {
+  const initial = new URLSearchParams(window.location.search);
+  const [query, setQuery] = useState((initial.get("q") || "").slice(0, maxSearchLength));
+  const [selectedProviders, setProviders] = useState(initial.getAll("provider").filter(value => Object.hasOwn(providers, value)));
+  const [architecture, setArchitecture] = useState(architectures.includes(initial.get("arch")) ? initial.get("arch") : "");
+  const [sort, setSort] = useState(initial.get("sort") === "name" ? "name" : "recent");
+  const [page, setPage] = useState(() => {
+    const requested = Number(initial.get("page"));
+    return Number.isSafeInteger(requested) && requested > 0 && requested <= 100_000 ? requested : 1;
+  });
+  const [popover, setPopover] = useState("");
+  const [pending, setPending] = useState([]);
+  const [providerQuery, setProviderQuery] = useState("");
+  const controls = useRef(null);
+  const trigger = useRef(null);
+  const params = new URLSearchParams();
+  if (query) params.set("q", query);
+  selectedProviders.forEach(provider => params.append("provider", provider));
+  if (architecture) params.set("arch", architecture);
+  if (sort !== "recent") params.set("sort", sort);
+  if (page > 1) params.set("page", page);
+  if (demo) params.set("demo", "");
+  const search = params.toString();
+  params.set("limit", pageSize);
+  const { result, retry } = useCatalogueResource(demo ? null : `/api/catalogue?${params}`, 180);
+  const demoRows = demo ? catalogueRows(examples, { query, selectedProviders, architecture, sort }) : [];
+  const data = result?.data;
+  const total = demo ? demoRows.length : data?.total ?? 0;
+  const currentPage = data?.page ?? page;
+  const limit = data?.limit ?? pageSize;
+  const pageCount = Math.max(1, Math.ceil(total / limit));
+  const rows = demo ? demoRows.slice((page - 1) * pageSize, page * pageSize) : (data?.boxes ?? []).map(toRow);
+  const loading = !demo && !result;
+  const failed = result?.failed || (!demo && result && !data);
+
+  useEffect(() => {
+    window.history.replaceState(null, "", search ? `?${search}` : "/");
+  }, [search]);
+
+  useEffect(() => {
+    if ((demo || data) && page > pageCount) setPage(pageCount);
+  }, [demo, data, page, pageCount]);
+
+  useEffect(() => {
+    if (!popover) return;
+    const dismiss = event => {
+      if (!controls.current.contains(event.target)) setPopover("");
+    };
+    const escape = event => {
+      if (event.key === "Escape") {
+        setPopover("");
+        trigger.current?.focus();
+      }
+    };
+    document.addEventListener("pointerdown", dismiss);
+    document.addEventListener("keydown", escape);
+    return () => {
+      document.removeEventListener("pointerdown", dismiss);
+      document.removeEventListener("keydown", escape);
+    };
+  }, [popover]);
+
+  function toggle(name, event) {
+    trigger.current = event.currentTarget;
+    if (name === "provider" && popover !== name) {
+      setPending(selectedProviders);
+      setProviderQuery("");
+    }
+    setPopover(popover === name ? "" : name);
+  }
+
+  function close() {
+    setPopover("");
+    trigger.current?.focus();
+  }
+
+  const change = (setter, value) => { setter(value); setPage(1); };
+  const toggleProvider = provider => change(setProviders, values => toggleItem(values, provider));
+  const clear = () => { setProviders([]); setArchitecture(""); setSort("recent"); setQuery(""); setPage(1); setPopover(""); };
+  const active = Boolean(selectedProviders.length || architecture || query || sort !== "recent");
+  return <section className="catalogue">
+    <h1>Discover Vagrant boxes</h1>
+    <div className="toolbar" ref={controls}>
+      <label className="search"><Search size={24} /><input type="search" aria-label="Search boxes" maxLength={maxSearchLength}
+        placeholder="Search by namespace/name (e.g. bento/ubuntu-24.04)" value={query} onChange={event => change(setQuery, event.target.value)} /></label>
+      <div className="filter provider-filter">
+        <FilterButton name="provider" icon={Layers3} open={popover} onClick={toggle}>Provider</FilterButton>
+        {popover === "provider" && <div id="provider-panel" className="popover provider-panel" aria-label="Filter by provider">
+          <label className="search option-search"><Search size={21} /><input autoFocus type="search" aria-label="Search providers"
+            placeholder="Search providers…" value={providerQuery} onChange={event => setProviderQuery(event.target.value)} /></label>
+          <div className="provider-options">
+            {providerOptions.filter(key => `${key} ${providers[key]}`.toLowerCase().includes(providerQuery.trim().toLowerCase()))
+              .map(key => <label className="check-option" key={key}><input type="checkbox" checked={pending.includes(key)}
+                onChange={() => setPending(values => toggleItem(values, key))} />{providers[key]}</label>)}
+            {!providerOptions.some(key => `${key} ${providers[key]}`.toLowerCase().includes(providerQuery.trim().toLowerCase())) && <p className="muted">No matching providers.</p>}
+          </div>
+          <div className="popover-actions"><button className="text-button" onClick={() => setPending([])}>Clear</button>
+            <button className="primary" onClick={() => { change(setProviders, pending); close(); }}>Apply{pending.length ? ` (${pending.length})` : ""}</button></div>
+        </div>}
+      </div>
+      <div className="filter">
+        <FilterButton name="architecture" icon={Cpu} open={popover} onClick={toggle}>Architecture</FilterButton>
+        {popover === "architecture" && <div id="architecture-panel" className="popover simple-panel">
+          {["", ...architectures].map(value => <button className="menu-item" key={value} onClick={() => { change(setArchitecture, value); close(); }}>
+            {value || "All architectures"}{architecture === value && <Check size={16} />}</button>)}
+        </div>}
+      </div>
+      <div className="filter">
+        <FilterButton name="sort" icon={ArrowUpDown} open={popover} onClick={toggle}>Sort: {sortOptions.find(([key]) => key === sort)[1]}</FilterButton>
+        {popover === "sort" && <div id="sort-panel" className="popover simple-panel">
+          {sortOptions.map(([key, label]) => <button className="menu-item" key={key} onClick={() => { change(setSort, key); close(); }}>{label}{sort === key && <Check size={16} />}</button>)}
+        </div>}
+      </div>
+    </div>
+
+    <div className="active-filters">
+      {selectedProviders.map(key => <button key={key} className="active-pill" onClick={() => toggleProvider(key)} aria-label={`Remove provider ${providers[key]}`}>Provider: {providers[key]} <X size={15} /></button>)}
+      {architecture && <button className="active-pill" onClick={() => change(setArchitecture, "")}>Architecture: {architecture} <X size={15} /></button>}
+      {!!active && <button className="text-button clear-all" onClick={clear}>Clear all</button>}
+    </div>
+    {loading ? <p className="catalogue-status" role="status">Loading boxes…</p>
+      : failed ? <LoadError retry={retry}>The catalogue could not load.</LoadError>
+      : <div className="sr-only" role="status">{total} {total === 1 ? "box" : "boxes"} found</div>}
+    {!loading && !failed && (rows.length ? <table className="results">
+      <thead><tr><th scope="col">Box</th><th scope="col">Release</th><th scope="col">Providers</th><th scope="col">Architectures</th></tr></thead>
+      <tbody>{rows.map(({ box, release, artifacts }) => <tr key={box.name}>
+        <td data-label="Box"><div className="box-cell"><Box aria-hidden="true" /><div><a className="box-link" href={`/boxes/${boxPath(box.name)}${demo ? "?demo" : ""}`}>{box.name}</a><p>{box.description}</p></div></div></td>
+        <td data-label="Release"><time dateTime={release.releasedAt}>{formatDate(release.releasedAt)}</time></td>
+        <td data-label="Providers"><div className="chips">{[...new Set(artifacts.map(item => item.provider))].map(key => <button className="chip" key={key} onClick={() => toggleProvider(key)}
+          aria-pressed={selectedProviders.includes(key)}>{providers[key] || key}</button>)}</div></td>
+        <td data-label="Architectures"><div className="chips">{[...new Set(artifacts.map(item => item.architecture))].map(key => <button className="chip" key={key}
+          onClick={() => change(setArchitecture, key === architecture ? "" : key)} aria-pressed={key === architecture}>{key}</button>)}</div></td>
+      </tr>)}</tbody>
+    </table> : <div className="empty"><Box size={30} aria-hidden="true" /><h2>{active ? "No matching boxes" : "No boxes published yet"}</h2>
+      {active ? <button className="text-button" onClick={clear}>Clear search and filters</button> : <a href="/publish">Publish a box</a>}</div>)}
+    <nav className="page-nav" aria-label="Catalogue pages" hidden={pageCount < 2 && page === 1}>
+      <button className="secondary" disabled={loading || page <= 1} onClick={() => setPage(page - 1)}>Previous</button>
+      <span>{loading ? `Page ${page}` : `Page ${currentPage} of ${pageCount}`}</span>
+      <button className="secondary" disabled={loading || page >= pageCount} onClick={() => setPage(page + 1)}>Next</button>
+    </nav>
+    {demo && <p className="demo-note">Preview includes example box records.</p>}
+  </section>;
+}
+
+function toRow(box) {
+  return { box, release: box.versions[0], artifacts: box.versions.flatMap(version => version.artifacts) };
+}
+
+function FilterButton({ name, icon: Icon, open, onClick, children }) {
+  const expanded = open === name;
+  return <button className={`filter-button ${expanded ? "expanded" : ""}`} aria-expanded={expanded}
+    aria-controls={expanded ? `${name}-panel` : undefined} onClick={event => onClick(name, event)}>
+    <Icon size={24} aria-hidden="true" />{children}<ChevronDown size={21} aria-hidden="true" />
+  </button>;
+}
+
+function toggleItem(values, item) {
+  return values.includes(item) ? values.filter(value => value !== item) : [...values, item];
+}
+
+function Details({ box, home }) {
+  const [selected, setSelected] = useState(box.versions[0].version);
+  const release = box.versions.find(version => version.version === selected);
+  const [selectedArtifact, setSelectedArtifact] = useState("");
+  const artifact = release.artifacts.find(item => `${item.provider}/${item.architecture}` === selectedArtifact) || release.artifacts[0];
+  const metadataUrl = `${window.location.origin}/metadata/${boxPath(box.name)}.json`;
+  return <section className="interior">
+    <a className="back" href={home}><ArrowLeft size={18} /> Discover boxes</a>
+    <h1>{box.name}</h1>
+    <p className="lede">{box.description}</p>
+    {box.example && <p className="demo-note">Example record. Downloads and install commands appear on published boxes.</p>}
+    <div className="detail-grid">
+      <section aria-labelledby="release-title">
+        <div className="section-heading"><h2 id="release-title">Versions</h2><label><span className="sr-only">Release version</span><select value={selected} onChange={event => { setSelected(event.target.value); setSelectedArtifact(""); }}>
+          {box.versions.map(version => <option key={version.version}>{version.version}</option>)}</select></label></div>
+        <p className="muted">Released {formatDate(release.releasedAt)}</p>
+        {release.notes && <p className="release-notes">{release.notes}</p>}
+        <div className="artifacts">
+          {release.artifacts.map(item => {
+            const key = `${item.provider}/${item.architecture}`;
+            return <article className="artifact" key={key}>
+              <button className="text-button" aria-pressed={artifact === item} onClick={() => setSelectedArtifact(key)}>{providers[item.provider]} · {item.architecture}</button>
+              {item.path && <a href={item.path} download aria-label={`Download ${providers[item.provider]} ${item.architecture}`}><Download size={18} /> Download</a>}
+              <p>{kitchenSupport(item.provider)}</p>
+              {item.sha256 && <details><summary>SHA-256</summary><code>{item.sha256}</code></details>}
+            </article>;
+          })}
+        </div>
+      </section>
+      {!box.example && <aside className="usage">
+        <h2>Use this box</h2>
+        <p className="muted">{providers[artifact.provider]} · {artifact.architecture}</p>
+        <h3>Vagrant</h3>
+        <CodeBlock text={`vagrant box add ${metadataUrl} --box-version ${release.version} --provider ${artifact.provider} --architecture ${artifact.architecture}`} />
+        <h3>Test Kitchen</h3>
+        <CodeBlock text={`driver:\n  name: vagrant\n  box: ${box.name}\n  box_url: ${metadataUrl}\n  box_version: "${release.version}"\n  provider: ${artifact.provider}\n  box_arch: ${artifact.architecture}`} />
+      </aside>}
+    </div>
+  </section>;
+}
+
+function CodeBlock({ text }) {
+  const [status, setStatus] = useState("");
+  return <div className="code-block"><pre>{text}</pre><button className="icon-button" aria-label="Copy command" onClick={async () => {
+    try { await navigator.clipboard.writeText(text); setStatus("Copied"); } catch { setStatus("Select the text to copy it."); }
+  }}>{status === "Copied" ? <Check size={18} /> : <Copy size={18} />}</button><span className="sr-only" role="status">{status}</span></div>;
+}

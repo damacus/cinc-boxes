@@ -1,0 +1,122 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { createHash, randomUUID } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { once } from "node:events";
+import { openDatabase } from "../server/database.mjs";
+import { createObjectStore } from "../server/object-store.mjs";
+import { createRegistry } from "../server/index.mjs";
+
+const database = process.env.BOX_TEST_DATABASE_URL;
+const skip = !database || !process.env.BOX_S3_BUCKET;
+const digest = value => createHash("sha256").update(value).digest("hex");
+
+test("a resumed upload publishes immutable bytes and Vagrant still sees them during database failure", { skip }, async t => {
+  const working = mkdtempSync(join(tmpdir(), "cinc-box-test-"));
+  const token = randomUUID();
+  const env = { ...process.env, DATABASE_URL: database, BOX_S3_PREFIX: `http-test-${randomUUID()}`,
+    BOX_NAMESPACE_MAINTAINERS: JSON.stringify({ smoke: digest(token) }) };
+  t.after(() => rmSync(working, { recursive: true, force: true }));
+  writeFileSync(join(working, "metadata.json"), '{"provider":"parallels","architecture":"arm64"}');
+  writeFileSync(join(working, "disk.img"), Buffer.alloc(8 * 1024 ** 2, 23));
+  const archive = execFileSync("tar", ["-cf", "-", "-C", working, "metadata.json", "disk.img"], { maxBuffer: 16 * 1024 ** 2 });
+  const checksum = digest(archive);
+  const name = `smoke/box-${randomUUID()}`;
+
+  const replicas = new Map();
+  async function start(overrides = {}) {
+    const registry = createRegistry({ ...env, ...overrides });
+    registry.server.listen(0, "127.0.0.1");
+    await once(registry.server, "listening");
+    t.after(() => registry.close());
+    const origin = `http://127.0.0.1:${registry.server.address().port}`;
+    replicas.set(origin, registry);
+    return origin;
+  }
+
+  function api(base, path, method = "GET", payload, authorization = token) {
+    const headers = { Authorization: `Bearer ${authorization}` };
+    if (payload !== undefined) headers["Content-Type"] = Buffer.isBuffer(payload) ? "application/octet-stream" : "application/json";
+    return fetch(base + path, { method, headers, body: Buffer.isBuffer(payload) ? payload : JSON.stringify(payload) });
+  }
+  async function expect(response, status) {
+    assert.equal(response.status, status, response.ok ? undefined : await response.clone().text());
+    return response;
+  }
+
+  const first = await start();
+  const second = await start();
+  const box = new URLSearchParams({ box: name });
+  const release = new URLSearchParams({ box: name, version: "1.0.0" });
+  const protectedPath = "/api/publish/boxes";
+  await expect(await api(first, protectedPath, "POST", { name, description: "Smoke fixture" }, "invalid"), 403);
+  await expect(await api(first, protectedPath, "POST", { name, description: "Smoke fixture" }), 201);
+  await expect(await api(first, `/api/publish/versions?${box}`, "POST", { version: "1.0.0" }), 201);
+  const metadataPath = `/api/v2/vagrant/${name}`;
+  await expect(await fetch(first + metadataPath), 404);
+
+  const parameters = { provider: "parallels", architecture: "arm64", bytes: archive.length, sha256: checksum };
+  const startUpload = `/api/publish/uploads?${release}`;
+  await expect(await api(first, startUpload, "POST", { ...parameters, sha256: undefined }), 400);
+  const created = await (await expect(await api(first, startUpload, "POST", parameters), 201)).json();
+  const upload = `/api/publish/uploads/${created.id}`;
+  await expect(await api(first, `${upload}/parts/1`, "PUT", archive.subarray(0, created.partSize)), 200);
+  const resumed = await (await expect(await api(second, startUpload, "POST", parameters), 200)).json();
+  assert.equal(resumed.id, created.id);
+  assert.deepEqual(resumed.parts, [{ partNumber: 1, bytes: created.partSize }]);
+  await expect(await api(second, `${upload}/parts/2`, "PUT", archive.subarray(created.partSize)), 200);
+  await expect(await api(second, `${upload}/complete`, "POST"), 200);
+  await expect(await api(first, `${upload}/complete`, "POST"), 200);
+  await expect(await api(first, startUpload, "POST", { ...parameters, sha256: "a".repeat(64) }), 409);
+  await expect(await fetch(`${first}/artifacts/${checksum}.box`), 404);
+  await expect(await api(second, `/api/publish/release?${release}`, "POST"), 200);
+
+  const newer = new URLSearchParams({ box: name, version: "1.0.1" });
+  await expect(await api(first, `/api/publish/versions?${box}`, "POST", { version: "1.0.1" }), 201);
+  const newSession = await (await expect(await api(first, `/api/publish/uploads?${newer}`, "POST", parameters), 201)).json();
+  const newUpload = `/api/publish/uploads/${newSession.id}`;
+  await expect(await api(first, `${newUpload}/parts/1`, "PUT", archive.subarray(0, created.partSize)), 200);
+  await expect(await api(second, `${newUpload}/parts/2`, "PUT", archive.subarray(created.partSize)), 200);
+  await expect(await api(second, `${newUpload}/complete`, "POST"), 200);
+  const failedStorage = await start({ BOX_S3_ENDPOINT: "http://127.0.0.1:1" });
+  await expect(await api(failedStorage, `/api/publish/release?${newer}`, "POST"), 503);
+  const pending = (await (await api(first, protectedPath)).json()).find(item => item.name === name);
+  assert.equal(pending.versions.find(version => version.version === "1.0.1").state, "publishing");
+  const lastPublished = await (await expect(await fetch(second + metadataPath), 200)).json();
+  assert.deepEqual(lastPublished.versions.map(version => version.version), ["1.0.0"]);
+  await expect(await api(second, `/api/publish/release?${newer}`, "POST"), 200);
+
+  const expiredRelease = new URLSearchParams({ box: name, version: "1.0.2" });
+  await expect(await api(first, `/api/publish/versions?${box}`, "POST", { version: "1.0.2" }), 201);
+  const expiredRoute = `/api/publish/uploads?${expiredRelease}`;
+  const expiring = await (await expect(await api(first, expiredRoute, "POST", parameters), 201)).json();
+  const expiredUpload = `/api/publish/uploads/${expiring.id}`;
+  await expect(await api(first, `${expiredUpload}/parts/1`, "PUT", archive.subarray(0, created.partSize)), 200);
+  const db = await openDatabase(database);
+  t.after(() => db.close());
+  await db.query("UPDATE upload_sessions SET last_activity=now()-interval '25 hours' WHERE id=$1", [expiring.id]);
+  await expect(await api(second, expiredUpload), 410);
+  await replicas.get(first).maintenance();
+  const objectStore = createObjectStore(env);
+  t.after(() => objectStore.close());
+  assert.deepEqual(await objectStore.listMultipart(`staging/${expiring.id}.box`), []);
+  const replacement = await (await expect(await api(second, expiredRoute, "POST", parameters), 201)).json();
+  assert.notEqual(replacement.id, expiring.id);
+
+  const unavailable = await start({ DATABASE_URL: "postgres://127.0.0.1:1/unavailable" });
+  const metadata = await (await expect(await fetch(unavailable + metadataPath), 200)).json();
+  assert.deepEqual(metadata.versions.map(version => version.version), ["1.0.1", "1.0.0"]);
+  assert.equal(metadata.versions[0].providers[0].checksum, checksum);
+  const file = metadata.versions[0].providers[0].url;
+  const result = await expect(await fetch(file, { headers: { Range: "bytes=0-63" } }), 206);
+  assert.deepEqual(Buffer.from(await result.arrayBuffer()), archive.subarray(0, 64));
+  assert.equal(digest(Buffer.from(await (await fetch(file)).arrayBuffer())), checksum);
+
+  const params = new URLSearchParams({ q: name, provider: "parallels", arch: "arm64", limit: "1" });
+  const page = await (await expect(await fetch(`${first}/api/catalogue?${params}`), 200)).json();
+  assert.equal(page.total, 1);
+  assert.equal(page.boxes[0].name, name);
+});
