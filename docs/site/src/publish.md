@@ -1,5 +1,5 @@
 ---
-layout: default
+layout: cinc
 title: Publish a box
 permalink: /publish/
 section: publish

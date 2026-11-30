@@ -35,7 +35,8 @@ bundle exec ruby -run -e httpd output -b 127.0.0.1 -p 4000
 ```
 
 Open [the documentation preview](http://localhost:4000). For static hosting,
-publish the generated `docs/site/output/` directory.
+publish the generated `docs/site/output/` directory. The site uses the
+[shared Cinc Bridgetown theme](themes/bridgetown_cinc_theme/README.md).
 
 ## Develop the registry
 

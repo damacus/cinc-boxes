@@ -1,5 +1,5 @@
 ---
-layout: default
+layout: cinc
 title: Use a box
 permalink: /use-a-box/
 section: use-a-box

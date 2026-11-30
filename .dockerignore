@@ -24,3 +24,8 @@
 !docs/site/container.config.yml
 !docs/site/src/
 !docs/site/src/**
+!docs/site/config/
+!docs/site/config/**
+!themes/
+!themes/bridgetown_cinc_theme/
+!themes/bridgetown_cinc_theme/**

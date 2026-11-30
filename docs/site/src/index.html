@@ -1,5 +1,5 @@
 ---
-layout: default
+layout: cinc
 template_engine: liquid
 title: Documentation
 permalink: /
@@ -7,8 +7,9 @@ home: true
 ---
 <section class="hero">
   <div class="intro">
-    <p class="eyebrow">Cinc Boxes documentation</p>
-    <h1>Find and share VM boxes.</h1>
+    <img class="hero-mark" src="{{ '/assets/cinc/mark.png' | relative_url }}" alt="" width="76" height="76">
+    <h1>Cinc Boxes</h1>
+    <p class="tagline">Find and share VM boxes</p>
     <p>Run a registry for versioned Vagrant boxes. Find the right provider and architecture, then use the same release in Vagrant or Test Kitchen.</p>
     <div class="actions">
       <a class="button primary" href="{{ '/quickstart/' | relative_url }}">Run it locally</a>

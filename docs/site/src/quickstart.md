@@ -1,5 +1,5 @@
 ---
-layout: default
+layout: cinc
 template_engine: liquid
 title: Run Cinc Boxes locally
 permalink: /quickstart/

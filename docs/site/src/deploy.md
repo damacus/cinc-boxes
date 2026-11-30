@@ -1,5 +1,5 @@
 ---
-layout: default
+layout: cinc
 template_engine: liquid
 title: Deploy Cinc Boxes
 permalink: /deploy/

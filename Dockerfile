@@ -1,8 +1,10 @@
 FROM ruby:3.4 AS docs
-WORKDIR /site
+WORKDIR /build/docs/site
+COPY themes/bridgetown_cinc_theme /build/themes/bridgetown_cinc_theme
 COPY docs/site/Gemfile docs/site/Gemfile.lock ./
 RUN bundle install
 COPY docs/site/bridgetown.config.yml docs/site/container.config.yml ./
+COPY docs/site/config ./config
 COPY docs/site/src ./src
 RUN BRIDGETOWN_ENV=production bundle exec bridgetown build --config bridgetown.config.yml,container.config.yml
 
@@ -24,7 +26,7 @@ RUN apt-get update \
   && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=build /app/dist/client ./dist/client
-COPY --from=docs /site/output ./dist/client/docs
+COPY --from=docs /build/docs/site/output ./dist/client/docs
 COPY --from=build /app/node_modules ./node_modules
 COPY package.json ./
 COPY server ./server

@@ -1,5 +1,5 @@
 ---
-layout: default
+layout: cinc
 title: How the registry works
 permalink: /architecture/
 section: architecture
