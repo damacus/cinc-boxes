@@ -5,8 +5,8 @@ layout: cinc
 <p class="adr-detail-status">
   <strong>Status</strong>
   <span class="adr-status" data-status="{{ resource.data.adr_status }}">{{ resource.data.adr_status | capitalize }}</span>
-  {% if resource.data.adr_status == "superseded" %}
-    <span class="adr-status-note">{{ resource.data.status | remove_first: "superseded " | escape }}</span>
+  {% if resource.data.adr_status_note %}
+    <span class="adr-status-note">{{ resource.data.adr_status_note | escape }}</span>
   {% endif %}
 </p>
 {{ content }}
