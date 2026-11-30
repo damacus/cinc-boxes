@@ -6,6 +6,7 @@ RUN bundle install
 COPY docs/site/bridgetown.config.yml docs/site/container.config.yml ./
 COPY docs/site/config ./config
 COPY docs/site/src ./src
+COPY docs/adr ../adr
 RUN BRIDGETOWN_ENV=production bundle exec bridgetown build --config bridgetown.config.yml,container.config.yml
 
 FROM node:26-bookworm-slim AS build

@@ -1,5 +1,6 @@
 ---
 layout: cinc
+template_engine: liquid
 title: How the registry works
 permalink: /architecture/
 section: architecture
@@ -30,6 +31,6 @@ downloads would require a Cinc token. Before launch, the trial must prove
 authenticated stock Vagrant installs and updates, resumable downloads and
 maintainer publishing. Kitchen's default would change after token-based installs
 work on a fresh developer machine and a clean CI runner.
-[Bento hosting decision](https://github.com/damacus/cinc-boxes/blob/main/docs/adr/0016-propose-hosting-bento-boxes-at-cinc.md)
+[Bento hosting decision]({{ '/adr/0016-propose-hosting-bento-boxes-at-cinc/' | relative_url }})
 
-[Architecture decision records](https://github.com/damacus/cinc-boxes/tree/main/docs/adr)
+[Architecture decision records]({{ '/adr/' | relative_url }})

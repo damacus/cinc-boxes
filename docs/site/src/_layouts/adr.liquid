@@ -1,0 +1,8 @@
+---
+layout: cinc
+---
+<p><a href="{{ '/adr/' | relative_url }}">All architecture decision records</a></p>
+{% if resource.data.status %}
+<p><strong>Status</strong> {{ resource.data.status | escape }}</p>
+{% endif %}
+{{ content }}

@@ -1,5 +1,6 @@
 ---
 layout: cinc
+template_engine: liquid
 title: Publish a box
 permalink: /publish/
 section: publish
@@ -38,4 +39,4 @@ node scripts/import-boxes.mjs --plan inventory.json --directory ./archives \
 Use `scripts/import-oci.mjs` with ORAS, Cosign, a trusted public key, a
 digest-pinned reference and a signed attestation. It verifies provenance and
 imports the original archive through the same publication path.
-[Signed OCI input decision](https://github.com/damacus/cinc-boxes/blob/main/docs/adr/0004-accept-signed-oci-input.md)
+[Signed OCI input decision]({{ '/adr/0004-accept-signed-oci-input/' | relative_url }})
