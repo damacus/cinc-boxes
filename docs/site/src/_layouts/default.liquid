@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ resource.data.title | escape }} · Cinc Boxes</title>
+  <meta name="description" content="{{ resource.data.description | default: site.description | escape }}">
+  <link rel="stylesheet" href="{{ '/assets/site.css' | relative_url }}">
+  <link rel="icon" href="{{ '/assets/cinc.png' | relative_url }}">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="topbar">
+    <a class="brand" href="{{ '/' | relative_url }}">
+      <img src="{{ '/assets/cinc.png' | relative_url }}" width="31" height="31" alt="">
+      Cinc Boxes
+    </a>
+    <nav aria-label="Primary">
+      <a href="{{ '/quickstart/' | relative_url }}">Quickstart</a>
+      <a href="{{ '/deploy/' | relative_url }}">Deployment</a>
+      <a href="https://github.com/damacus/cinc-boxes">GitHub</a>
+    </nav>
+  </header>
+  {% if resource.data.home %}
+    <main id="main" class="home">{{ content }}</main>
+  {% else %}
+    <div class="docs">
+      <nav class="sidebar" aria-label="Documentation">
+        {% assign sections = "Quickstart:quickstart,Use a box:use-a-box,Publish a box:publish,Deploy the registry:deploy,Architecture:architecture" | split: "," %}
+        {% for section in sections %}
+          {% assign entry = section | split: ":" %}
+          {% assign path = entry[1] | prepend: "/" | append: "/" %}
+          <a href="{{ path | relative_url }}"{% if resource.data.section == entry[1] %} aria-current="page"{% endif %}>{{ entry[0] }}</a>
+        {% endfor %}
+      </nav>
+      <main id="main" class="article">
+        <h1>{{ resource.data.title | escape }}</h1>
+        {{ content }}
+      </main>
+    </div>
+  {% endif %}
+  <footer class="footer">
+    <span>Cinc Boxes</span>
+    <a href="https://github.com/damacus/cinc-boxes">Source on GitHub</a>
+  </footer>
+</body>
+</html>

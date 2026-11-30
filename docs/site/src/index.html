@@ -1,0 +1,27 @@
+---
+layout: default
+template_engine: liquid
+title: Documentation
+permalink: /
+home: true
+---
+<section class="hero">
+  <div class="intro">
+    <p class="eyebrow">Cinc Boxes documentation</p>
+    <h1>Find and share VM boxes.</h1>
+    <p>Run a registry for versioned Vagrant boxes. Find the right provider and architecture, then use the same release in Vagrant or Test Kitchen.</p>
+    <div class="actions">
+      <a class="button primary" href="{{ '/quickstart/' | relative_url }}">Run it locally</a>
+      <a class="button" href="{{ '/use-a-box/' | relative_url }}">Use a box</a>
+    </div>
+  </div>
+  <figure class="preview">
+    <img src="{{ '/assets/catalogue.png' | relative_url }}" alt="Cinc Boxes catalogue with a search field, provider and architecture filters, and a table of Bento example releases.">
+    <figcaption>The catalogue with example Bento records.</figcaption>
+  </figure>
+</section>
+<section class="paths" aria-label="Documentation guides">
+  <a href="{{ '/use-a-box/' | relative_url }}"><strong>Use a box <span aria-hidden="true">↗</span></strong><span>Pin a release in Vagrant or Test Kitchen.</span></a>
+  <a href="{{ '/publish/' | relative_url }}"><strong>Publish a box <span aria-hidden="true">↗</span></strong><span>Upload verified variants under your namespace.</span></a>
+  <a href="{{ '/deploy/' | relative_url }}"><strong>Deploy the registry <span aria-hidden="true">↗</span></strong><span>Run Compose locally or install the Helm chart.</span></a>
+</section>

@@ -1,3 +1,11 @@
+FROM ruby:3.4 AS docs
+WORKDIR /site
+COPY docs/site/Gemfile docs/site/Gemfile.lock ./
+RUN bundle install
+COPY docs/site/bridgetown.config.yml docs/site/container.config.yml ./
+COPY docs/site/src ./src
+RUN BRIDGETOWN_ENV=production bundle exec bridgetown build --config bridgetown.config.yml,container.config.yml
+
 FROM node:22-bookworm-slim AS build
 WORKDIR /app
 COPY package.json package-lock.json .npmrc ./
@@ -8,7 +16,7 @@ COPY src ./src
 COPY scripts ./scripts
 COPY worker ./worker
 COPY .openai ./.openai
-RUN npm run build && npm prune --omit=dev --ignore-scripts
+RUN VITE_BOX_DOCS_URL=/docs/ npm run build && npm prune --omit=dev --ignore-scripts
 
 FROM node:22-bookworm-slim
 RUN apt-get update \
@@ -16,6 +24,7 @@ RUN apt-get update \
   && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=build /app/dist/client ./dist/client
+COPY --from=docs /site/output ./dist/client/docs
 COPY --from=build /app/node_modules ./node_modules
 COPY package.json ./
 COPY server ./server

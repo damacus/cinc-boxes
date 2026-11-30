@@ -16,3 +16,11 @@
 !vite.config.mjs
 !worker/
 !worker/index.js
+!docs/
+!docs/site/
+!docs/site/Gemfile
+!docs/site/Gemfile.lock
+!docs/site/bridgetown.config.yml
+!docs/site/container.config.yml
+!docs/site/src/
+!docs/site/src/**

@@ -106,8 +106,9 @@ async function artifactResponse(storage, request, response, checksum) {
 }
 
 async function staticResponse(client, request, response, pathname) {
-  const path = pathname === "/" || pathname === "/publish" || pathname.startsWith("/boxes/")
-    ? join(client, "index.html") : resolve(client, `.${pathname}`);
+  const appRoute = pathname === "/" || pathname === "/publish" || pathname.startsWith("/boxes/");
+  const docsPage = pathname.startsWith("/docs/") && pathname.endsWith("/");
+  const path = appRoute ? join(client, "index.html") : resolve(client, `.${pathname}${docsPage ? "index.html" : ""}`);
   if (!path.startsWith(`${client}/`)) problem(404, "File not found.");
   const file = await stat(path);
   if (!file.isFile()) problem(404, "File not found.");

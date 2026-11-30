@@ -25,3 +25,5 @@ jobs:
       - run: npm run check
       - run: npm run build
       - run: npm test
+      - run: docker compose config --quiet
+      - run: docker build --target docs .
