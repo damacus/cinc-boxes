@@ -1,3 +1,7 @@
+---
+status: accepted
+---
+
 # Offer an independent Vagrant source
 
 Cinc Boxes is an independent open-source registry with its own endpoint. Preserve the Vagrant client contract and original box bytes for imported releases, so users can choose Cinc Boxes as their source. Adoption does not depend on control of HashiCorp hostnames or an upstream cutover.

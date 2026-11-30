@@ -5,12 +5,36 @@ title: Architecture decision records
 permalink: /adr/
 section: adr
 ---
-<ul>
-  {% assign records = collections.adr.resources | sort: "relative_url" %}
-  {% for record in records %}
-  <li>
-    <a href="{{ record.relative_url }}">ADR {{ record.data.adr_number | escape }} · {{ record.data.title | escape }}</a>
-    {% if record.data.status %}({{ record.data.status | escape }}){% endif %}
-  </li>
-  {% endfor %}
-</ul>
+<div class="adr-index">
+  <table aria-label="Architecture decision records">
+    <colgroup>
+      <col>
+      <col class="adr-status-column">
+    </colgroup>
+    <thead>
+      <tr>
+        <th scope="col">Decision</th>
+        <th scope="col">Status</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% assign records = collections.adr.resources | sort: "relative_url" %}
+      {% for record in records %}
+      <tr>
+        <th scope="row">
+          <a class="adr-link" href="{{ record.relative_url }}">
+            <span class="adr-link-text">
+              <span class="adr-number">ADR {{ record.data.adr_number | escape }}</span>
+              <span>{{ record.data.title | escape }}</span>
+            </span>
+            <span class="adr-link-arrow" aria-hidden="true">→</span>
+          </a>
+        </th>
+        <td>
+          <span class="adr-status" data-status="{{ record.data.adr_status }}">{{ record.data.adr_status | capitalize }}</span>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>

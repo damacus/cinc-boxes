@@ -1,3 +1,7 @@
+---
+status: accepted
+---
+
 # Accept custom box URLs in Kitchen configuration
 
 Users must be able to paste a box source URL into `kitchen.yml` for `kitchen-vagrant`, `kitchen-parallels` and `kitchen-virtualbox`, without first saving a separate file. Cinc Boxes, another installation and internal mirrors are valid sources. A box can be used from its source URL without an entry in the curated catalogue.
