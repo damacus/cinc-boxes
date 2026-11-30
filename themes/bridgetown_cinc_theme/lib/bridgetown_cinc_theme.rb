@@ -15,7 +15,7 @@ Bridgetown.initializer :bridgetown_cinc_theme do |config|
   config.additional_watch_paths << BridgetownCincTheme::SOURCE
 end
 
-Bridgetown::Hooks.register :site, :pre_render do |site|
+Bridgetown::Hooks.register :site, :pre_render, reloadable: false do |site|
   stylesheet = File.join(BridgetownCincTheme::SOURCE, "assets/cinc/theme.css")
   site.data["cinc_theme_css_digest"] = Digest::SHA256.file(stylesheet).hexdigest
 end
