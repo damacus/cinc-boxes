@@ -31,7 +31,7 @@ services:
       POSTGRES_DB: cinc_boxes
       POSTGRES_PASSWORD: cinc-boxes-local
     volumes:
-      - postgres-data:/var/lib/postgresql/data
+      - postgres-data:/var/lib/postgresql
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "cinc_boxes", "-d", "cinc_boxes"]
       interval: 2s
