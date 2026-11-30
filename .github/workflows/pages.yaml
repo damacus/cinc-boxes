@@ -30,7 +30,7 @@ jobs:
         id: pages
       - uses: ruby/setup-ruby@13841a643d859a0b8166ebb0211afbf488121be4 # v1
         with:
-          ruby-version: '3.4'
+          ruby-version: '4.0'
           bundler-cache: true
           working-directory: docs/site
       - name: Build Bridgetown site

@@ -1,4 +1,4 @@
-FROM ruby:3.4 AS docs
+FROM ruby:4.0 AS docs
 WORKDIR /build/docs/site
 COPY themes/bridgetown_cinc_theme /build/themes/bridgetown_cinc_theme
 COPY docs/site/Gemfile docs/site/Gemfile.lock ./
