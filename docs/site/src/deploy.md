@@ -42,13 +42,28 @@ helm upgrade --install cinc-boxes deploy/chart --namespace cinc-boxes --create-n
 kubectl -n cinc-boxes port-forward svc/cinc-boxes 4174:4174
 ```
 
-The published default image is ARM64. Deploy an image built from this
-checkout to serve the bundled documentation at `/docs/`. For another architecture, provide an
-image built for that platform and override both
-`app-template.controllers.app.containers.app.image` and
-`app-template.defaultPodOptions.nodeSelector`. Configure your ingress or
-Gateway API route separately and set `BOX_PUBLIC_ORIGIN` to match its HTTPS
-address.
+The published default image is ARM64. Override
+`app-template.controllers.app.containers.app.image.tag` with a published tag
+or digest from a build that includes the documentation to serve it at
+`/docs/`. For another architecture, provide an image for that platform and
+override `app-template.defaultPodOptions.nodeSelector` as well. Configure
+your ingress or Gateway API route separately and set `BOX_PUBLIC_ORIGIN`
+to match its HTTPS address.
+
+### Migrate from the original manifests
+
+If you installed from the former `deploy/ha.yaml`, plan a maintenance
+window before installing the chart into the same namespace. App-template
+uses a different Deployment selector. Kubernetes makes that selector
+immutable, so Helm ownership annotations alone cannot migrate the Deployment.
+
+Keep the old application manifests available for rollback. Prepare the
+runtime Secret and chart values against the existing database and bucket.
+Remove the legacy application Deployment, Service and PodDisruptionBudget
+named `cinc-boxes` from the release namespace, then install the chart with
+`--wait`. Keep the PostgreSQL cluster, bucket and other persistent resources
+in place. If the chart fails to start, uninstall the Helm release and
+restore the previous application manifests.
 
 For high availability, run multiple registry replicas and provide resilient
 PostgreSQL and object storage. Use `deploy/postgres.yaml` as a CloudNativePG

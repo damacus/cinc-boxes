@@ -19,7 +19,7 @@ app-template:
         app:
           image:
             repository: ghcr.io/damacus/cinc-boxes
-            tag: sha-410352c2d77e8e091df8743dce30e23e801128b0@sha256:1766edaa7614038a1bb4115f3fe6eec44e87fb2915cea7d0d731418a3350b9c0
+            tag: sha-38f32293f2c4804c90e493b661b2e0edf78175a2@sha256:e4f57368c543e196c160adc5719e05eed239b56920b6fe829f7fe68eebaf2d86
           envFrom:
             - secretRef:
                 name: cinc-boxes-runtime
