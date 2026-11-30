@@ -168,7 +168,7 @@ export function createRegistry(env = process.env, { requestBodyTimeoutMs = 120_0
         // Finalisation reads and verifies the full archive before returning JSON.
         response.setTimeout(archiveTimeoutMs);
       }
-      const result = await publisher.route(request, url, readJson);
+      const result = await publisher.route(request, url, readJson, context.allowArchive);
       return json(response, result.status, result.value);
     }
     if (isVagrantPublishingPath(pathname)) {

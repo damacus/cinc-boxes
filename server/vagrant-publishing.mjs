@@ -60,6 +60,12 @@ export function vagrantPublishing({
       .map(box => boxResponse(box, rows));
   }
 
+  async function stockBox(db, digest, namespace, name) {
+    const box = (await namespaceBoxes(db, digest, namespace)).find(item => item.name === name);
+    if (!box) problem(404, "Box not found.");
+    return box;
+  }
+
   return async function stockRoute(request, url, readJson, uploadOrigin, allowArchive) {
     const db = await database();
     const [, , , resource, ...path] = url.pathname.split("/");
@@ -85,9 +91,11 @@ export function vagrantPublishing({
     if (resource === "boxes" && method === "POST") {
       const box = await resourcePayload(request, readJson, "box");
       publicOnly(box);
+      if (typeof box.username !== "string" || typeof box.name !== "string") problem(400, "Use a lowercase namespace/box name.");
       const name = `${box.username}/${box.name}`;
       const description = box.short_description || box.description || name;
       const { status, value } = await createBox(db, digest, { name, description }, { reuseExisting: true });
+      if (status === 200) return success(await stockBox(db, digest, box.username, box.name));
       return success(boxResponse(value, []), status);
     }
 
@@ -108,15 +116,19 @@ export function vagrantPublishing({
           });
         }
       }
-      const box = (await namespaceBoxes(db, digest, namespace)).find(item => item.name === shortName);
-      if (!box) problem(404, "Box not found.");
-      return success(box);
+      return success(await stockBox(db, digest, namespace, shortName));
     }
     if (subresource === "versions" && path.length === 3 && method === "POST") {
       const data = await resourcePayload(request, readJson, "version");
       const { status, value } = await createVersion(db, digest, name,
         { version: data.version, notes: data.description }, { reuseExisting: true });
-      return success({ version: value.version, status: value.state === "published" ? "active" : "unreleased",
+      if (status === 200) {
+        const box = await stockBox(db, digest, namespace, shortName);
+        const existing = box.versions.find(item => item.version === value.version);
+        if (!existing) problem(404, "Version not found.");
+        return success(existing);
+      }
+      return success({ version: value.version, status: "unreleased",
         description: value.notes, created_at: value.createdAt, providers: [] }, status);
     }
     if (subresource !== "version") problem(404, "Vagrant publishing route not found.");

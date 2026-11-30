@@ -166,7 +166,7 @@ export function publishing({ database, storage, tar }) {
     }
   }
 
-  async function uploadPart(db, digest, id, number, request) {
+  async function uploadPart(db, digest, id, number, request, allowArchive) {
     if (request.headers["content-type"]?.split(";")[0] !== "application/octet-stream") problem(415, "Upload an archive part.");
     const claim = await db.transaction(async client => {
       const session = await getSession(client, id, digest, true);
@@ -175,6 +175,7 @@ export function publishing({ database, storage, tar }) {
       const total = Number(session.bytes);
       const bytes = Math.min(partSize, total - (number - 1) * partSize);
       if (number < 1 || bytes < 1 || String(bytes) !== request.headers["content-length"]) problem(400, "Part length does not match the upload session.");
+      allowArchive?.();
       if (!session.upload_id) {
         const [existing] = await storage.listMultipart(session.staging_key);
         session.upload_id = existing ?? await storage.createMultipart(session.staging_key);
@@ -394,7 +395,7 @@ export function publishing({ database, storage, tar }) {
     });
   }
 
-  async function route(request, url, readJson) {
+  async function route(request, url, readJson, allowArchive) {
     const digest = bearerDigest(request);
     const db = await database();
     const { pathname, searchParams } = url;
@@ -418,7 +419,7 @@ export function publishing({ database, storage, tar }) {
     if (match) {
       const [, id, completion, part] = match;
       if (completion && method === "POST") return { status: 200, value: await complete(db, digest, id) };
-      if (part && method === "PUT") return { status: 200, value: await uploadPart(db, digest, id, Number(part), request) };
+      if (part && method === "PUT") return { status: 200, value: await uploadPart(db, digest, id, Number(part), request, allowArchive) };
       if (!completion && !part && method === "GET") {
         const session = await getSession(db, id, digest);
         if (session.status !== "completed") ensureActive(session);

@@ -29,8 +29,8 @@ test("a resumed upload publishes immutable bytes and Vagrant still sees them dur
   const name = `smoke/box-${randomUUID()}`;
 
   const replicas = new Map();
-  async function start(overrides = {}) {
-    const registry = createRegistry({ ...env, ...overrides });
+  async function start(overrides = {}, options) {
+    const registry = createRegistry({ ...env, ...overrides }, options);
     registry.server.listen(0, "127.0.0.1");
     await once(registry.server, "listening");
     t.after(() => registry.close());
@@ -49,7 +49,7 @@ test("a resumed upload publishes immutable bytes and Vagrant still sees them dur
     return response;
   }
 
-  const first = await start();
+  const first = await start({}, { requestBodyTimeoutMs: 300 });
   const second = await start();
   const box = new URLSearchParams({ box: name });
   const release = new URLSearchParams({ box: name, version: "1.0.0" });
@@ -65,7 +65,18 @@ test("a resumed upload publishes immutable bytes and Vagrant still sees them dur
   await expect(await api(first, startUpload, "POST", { ...parameters, sha256: undefined }), 400);
   const created = await (await expect(await api(first, startUpload, "POST", parameters), 201)).json();
   const upload = `/api/publish/uploads/${created.id}`;
-  await expect(await api(first, `${upload}/parts/1`, "PUT", archive.subarray(0, created.partSize)), 200);
+  const slowPart = request(first + `${upload}/parts/1`, {
+    method: "PUT",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/octet-stream", "Content-Length": created.partSize },
+  });
+  slowPart.setTimeout(3000, () => slowPart.destroy(new Error("Archive part did not complete")));
+  const partResponse = once(slowPart, "response");
+  slowPart.write(archive.subarray(0, 512));
+  await wait(400);
+  slowPart.end(archive.subarray(512, created.partSize));
+  const [receivedPart] = await partResponse;
+  receivedPart.resume();
+  assert.equal(receivedPart.statusCode, 200);
   const resumed = await (await expect(await api(second, startUpload, "POST", parameters), 200)).json();
   assert.equal(resumed.id, created.id);
   assert.deepEqual(resumed.parts, [{ partNumber: 1, bytes: created.partSize }]);
@@ -279,6 +290,13 @@ test("stock publishing can append an architecture, retry an upload and preserve 
   assert.equal(snapshot.versions[0].description, "Corrected release notes");
   assert.deepEqual(snapshot.versions[0].providers.map(provider => [provider.architecture, provider.default_architecture]),
     [["amd64", false], ["arm64", true]]);
+
+  const duplicateBox = await (await api("/api/v2/boxes", 200, "POST", { box: boxAttributes })).json();
+  const duplicateVersion = await (await api(`${box}/versions`, 200, "POST", versionAttributes)).json();
+  assert.deepEqual(duplicateBox.versions, [duplicateVersion]);
+  assert.equal(duplicateVersion.status, "active");
+  assert.deepEqual(duplicateVersion.providers.map(({ architecture, checksum }) => [architecture, checksum]).sort(),
+    [["amd64", digest(amd)], ["arm64", digest(arm)]]);
 
   const next = `${box}/version/1.0.1`;
   await api(`${box}/versions`, 201, "POST", { version: { version: "1.0.1" } });
