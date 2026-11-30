@@ -137,9 +137,10 @@ test("stock publishing can append an architecture, retry an upload and preserve 
   }
 
   const downloadOrigin = "https://boxes.example.test";
-  const registry = createRegistry({ ...process.env, DATABASE_URL: database, BOX_S3_PREFIX: `stock-test-${randomUUID()}`,
+  const env = { ...process.env, DATABASE_URL: database, BOX_S3_PREFIX: `stock-test-${randomUUID()}`,
     BOX_NAMESPACE_MAINTAINERS: JSON.stringify({ [namespace]: digest(token) }),
-    BOX_PUBLIC_ORIGIN: downloadOrigin, BOX_UPLOAD_ORIGIN: "http://localhost" });
+    BOX_PUBLIC_ORIGIN: downloadOrigin, BOX_UPLOAD_ORIGIN: "http://localhost" };
+  const registry = createRegistry(env, { requestBodyTimeoutMs: 300 });
   registry.server.listen(0, "127.0.0.1");
   await once(registry.server, "listening");
   t.after(() => registry.close());
@@ -158,7 +159,19 @@ test("stock publishing can append an architecture, retry an upload and preserve 
   const publicMetadata = `/api/v2/vagrant/${name}`;
   const identity = await (await api("/api/v2/authenticate", 200)).json();
   assert.equal(identity.user.username, namespace);
-  await api("/api/v2/authenticate", 401, "GET", undefined, false);
+  const unverified = await api("/api/v2/authenticate", 401, "GET", undefined, false);
+  assert.deepEqual(await unverified.json(), { errors: ["Enter a publishing token."] });
+  const slowJson = request(origin + "/api/v2/boxes", {
+    method: "POST",
+    headers: { Authorization: "Bearer unverified", "Content-Type": "application/json", "Content-Length": 20 },
+  });
+  slowJson.setTimeout(3000, () => slowJson.destroy(new Error("No body deadline was enforced")));
+  const timeout = once(slowJson, "response");
+  slowJson.write("{");
+  const [timedOut] = await timeout;
+  assert.equal(timedOut.statusCode, 408);
+  timedOut.resume();
+  slowJson.destroy();
   const db = await openDatabase(database);
   t.after(() => db.close());
   const boxAttributes = { username: namespace, name: "fixture" };
@@ -171,13 +184,15 @@ test("stock publishing can append an architecture, retry an upload and preserve 
   await api(`${box}/versions`, 201, "POST", versionAttributes);
   await api(`${box}/versions`, 200, "POST", versionAttributes);
 
-  async function uploadLink(architecture, target = version) {
-    const { upload_path: url } = await (await api(`${target}/provider/virtualbox/${architecture}/upload`, 200)).json();
+  async function uploadLink(architecture, target = version, mode = "") {
+    const grant = await (await api(`${target}/provider/virtualbox/${architecture}/upload${mode}`, 200)).json();
+    const { upload_path: url } = grant;
+    assert.equal(grant.callback, undefined);
     assert.equal(new URL(url).origin, "http://localhost");
     return new URL(url).pathname;
   }
-  async function upload(architecture, bytes, expected, target) {
-    const link = await uploadLink(architecture, target);
+  async function upload(architecture, bytes, expected, target, mode) {
+    const link = await uploadLink(architecture, target, mode);
     await api(link, expected, "PUT", bytes, false);
     await api(link, 404, "PUT", bytes, false);
   }
@@ -221,18 +236,33 @@ test("stock publishing can append an architecture, retry an upload and preserve 
   await api(`${version}/providers`, 201, "POST", { provider: { name: "virtualbox", architecture: "arm64", default_architecture: false } });
   await api(`${version}/providers`, 201, "POST", { provider: { name: "virtualbox", architecture: "amd64", default_architecture: true } });
   await withStreamingUpload("amd64", amd, "1.0.0", async (_id, finish) => {
-    await upload("arm64", arm, 200);
+    await upload("arm64", arm, 200, version, "/direct");
     await api(publicMetadata, 404, "GET", undefined, false);
     const releaseParameters = new URLSearchParams({ box: name, version: "1.0.0" });
     await api(`/api/publish/release?${releaseParameters}`, 409, "POST");
     await api(`${version}/release`, 200, "PUT");
     const { versions: [first] } = await (await api(publicMetadata, 200, "GET", undefined, false)).json();
     assert.deepEqual(first.providers.map(provider => provider.architecture), ["arm64"]);
+    await api(box, 200, "PUT", { box: { description: "Updated fixture description" } });
+    const edited = await (await api(publicMetadata, 200, "GET", undefined, false)).json();
+    assert.equal(edited.description, "Updated fixture description");
+    assert.deepEqual(edited.versions[0].providers.map(provider => provider.architecture), ["arm64"]);
+    await wait(400); // A valid grant allows the body to outlive the ordinary 300 ms deadline.
     assert.equal(await finish(), 200);
     await api(`${version}/release`, 200, "PUT");
   });
   await upload("arm64", arm, 200);
-  await upload("arm64", archive("arm64", 8192), 409);
+  const replacement = archive("arm64", 8192);
+  await upload("arm64", replacement, 409);
+  const armProvider = `${version}/provider/virtualbox/arm64`;
+  const rejected = await api(armProvider, 409, "PUT", {
+    provider: { checksum: digest(replacement), checksum_type: "sha256" },
+  });
+  assert.deepEqual(await rejected.json(), { errors: ["That variant already references different bytes."] });
+  // A grant must still use the verified digest even if an older server left a stale declaration.
+  await db.query("UPDATE vagrant_providers SET expected_sha256=$2 WHERE box_name=$1 AND architecture='arm64'",
+    [name, digest(replacement)]);
+  await upload("arm64", arm, 200);
   const { versions: [release] } = await (await api(publicMetadata, 200, "GET", undefined, false)).json();
   assert.deepEqual(release.providers.map(provider => [provider.architecture, provider.default_architecture, provider.checksum]),
     [["amd64", true, digest(amd)], ["arm64", false, digest(arm)]]);
@@ -241,6 +271,14 @@ test("stock publishing can append an architecture, retry an upload and preserve 
     const downloaded = await api(new URL(provider.url).pathname, 200, "GET", undefined, false);
     assert.equal(digest(Buffer.from(await downloaded.arrayBuffer())), provider.checksum);
   }
+
+  await api(version, 200, "PUT", { version: { description: "Corrected release notes" } });
+  await api(armProvider, 200, "PUT", { provider: { default_architecture: true } });
+  await api(`${version}/provider/virtualbox/amd64`, 200, "PUT", { provider: { default_architecture: false } });
+  const snapshot = await (await api(publicMetadata, 200, "GET", undefined, false)).json();
+  assert.equal(snapshot.versions[0].description, "Corrected release notes");
+  assert.deepEqual(snapshot.versions[0].providers.map(provider => [provider.architecture, provider.default_architecture]),
+    [["amd64", false], ["arm64", true]]);
 
   const next = `${box}/version/1.0.1`;
   await api(`${box}/versions`, 201, "POST", { version: { version: "1.0.1" } });
@@ -255,4 +293,20 @@ test("stock publishing can append an architecture, retry an upload and preserve 
     const { rows: [abandoned] } = await db.query("SELECT status FROM upload_sessions WHERE id=$1", [id]);
     assert.equal(abandoned.status, "abandoned");
   });
+
+  const unavailable = createRegistry({ ...env, BOX_S3_ENDPOINT: "http://127.0.0.1:1" });
+  unavailable.server.listen(0, "127.0.0.1");
+  await once(unavailable.server, "listening");
+  t.after(() => unavailable.close());
+  const failedEdit = await fetch(`http://127.0.0.1:${unavailable.server.address().port}${version}`, {
+    method: "PUT",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ version: { description: "Recovered metadata edit" } }),
+  });
+  assert.equal(failedEdit.status, 503);
+  const duringOutage = await (await api(publicMetadata, 200, "GET", undefined, false)).json();
+  assert.equal(duringOutage.versions.find(item => item.version === "1.0.0").description, "Corrected release notes");
+  await registry.maintenance();
+  const recovered = await (await api(publicMetadata, 200, "GET", undefined, false)).json();
+  assert.equal(recovered.versions.find(item => item.version === "1.0.0").description, "Recovered metadata edit");
 });

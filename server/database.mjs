@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import pg from "pg";
 
 const schema = await readFile(new URL("schema.sql", import.meta.url), "utf8");
-const schemaVersion = 2;
+const schemaVersion = 3;
 const { Pool } = pg;
 
 const catalogueQuery = `

@@ -241,9 +241,54 @@ export function publishing({ database, storage, tar }) {
     }
   }
 
+  async function writeSnapshot(client, candidate) {
+    const { name } = candidate;
+    const key = metadataKey(name);
+    for (let attempt = 0; ; attempt++) {
+      const previous = await storage.readJson(key, { withEtag: true });
+      if (previous && !previous.etag) problem(503, "The object store did not supply a metadata version.");
+      const versions = new Map(previous?.value.versions.map(item => [item.version, item]));
+      candidate.versions.forEach(item => versions.set(item.version, item));
+      const snapshot = { ...candidate, versions: [...versions.values()].sort((a, b) =>
+        b.releasedAt.localeCompare(a.releasedAt) || b.version.localeCompare(a.version, "en", { numeric: true })) };
+      try {
+        await storage.writeJson(key, snapshot, { etag: previous?.etag ?? null });
+        break;
+      } catch (error) {
+        if (![409, 412].includes(error.$metadata?.httpStatusCode) || attempt >= 3) throw error;
+      }
+    }
+    await client.query("UPDATE boxes SET metadata_dirty=false WHERE name=$1", [name]);
+    await client.query("UPDATE publication_state SET revision=revision+1 WHERE id=1");
+  }
+
+  async function refreshMetadata(db, name) {
+    await db.transaction(async client => {
+      await client.query("SELECT revision FROM publication_state WHERE id=1 FOR UPDATE");
+      const { rows: [box] } = await client.query("SELECT metadata_dirty FROM boxes WHERE name=$1 FOR UPDATE", [name]);
+      if (!box?.metadata_dirty) return;
+      const candidate = await db.getBox(name, { client });
+      if (candidate) await writeSnapshot(client, candidate);
+      else await client.query("UPDATE boxes SET metadata_dirty=false WHERE name=$1", [name]);
+    });
+  }
+
+  async function editMetadata(db, name, edit) {
+    const result = await db.transaction(async client => {
+      const box = await client.query("SELECT 1 FROM boxes WHERE name=$1 FOR UPDATE", [name]);
+      if (!box.rowCount) problem(404, "Box not found.");
+      const { value, refresh } = await edit(client);
+      if (refresh) await client.query("UPDATE boxes SET metadata_dirty=true WHERE name=$1", [name]);
+      return { value, refresh };
+    });
+    if (result.refresh) await refreshMetadata(db, name);
+    return result.value;
+  }
+
   async function publish(db, name, version) {
     return db.transaction(async client => {
       await client.query("SELECT revision FROM publication_state WHERE id=1 FOR UPDATE");
+      await client.query("SELECT 1 FROM boxes WHERE name=$1 FOR UPDATE", [name]);
       const release = await releaseRow(client, name, version);
       if (release.status === "published") {
         const pending = await client.query("SELECT 1 FROM variants WHERE box_name=$1 AND version=$2 AND pending_publication LIMIT 1", [name, version]);
@@ -257,24 +302,9 @@ export function publishing({ database, storage, tar }) {
         if (!stored || stored.bytes !== artifact.bytes) problem(503, "A verified archive is not yet downloadable.");
         await storage.writeJson(publishedArtifactKey(artifact.sha256), { bytes: artifact.bytes });
       }
-      const key = metadataKey(name);
-      for (let attempt = 0; ; attempt++) {
-        const previous = await storage.readJson(key, { withEtag: true });
-        if (previous && !previous.etag) problem(503, "The object store did not supply a metadata version.");
-        const versions = new Map(previous?.value.versions.map(item => [item.version, item]));
-        candidate.versions.forEach(item => versions.set(item.version, item));
-        const snapshot = { ...candidate, versions: [...versions.values()].sort((a, b) =>
-          b.releasedAt.localeCompare(a.releasedAt) || b.version.localeCompare(a.version, "en", { numeric: true })) };
-        try {
-          await storage.writeJson(key, snapshot, { etag: previous?.etag ?? null });
-          break;
-        } catch (error) {
-          if (![409, 412].includes(error.$metadata?.httpStatusCode) || attempt >= 3) throw error;
-        }
-      }
+      await writeSnapshot(client, candidate);
       await client.query("UPDATE variants SET pending_publication=false WHERE box_name=$1 AND version=$2 AND pending_publication", [name, version]);
       await client.query("UPDATE releases SET status='published' WHERE box_name=$1 AND version=$2", [name, version]);
-      await client.query("UPDATE publication_state SET revision=revision+1 WHERE id=1");
       return versionState({ ...release, status: "published", artifacts: pending.artifacts });
     });
   }
@@ -306,6 +336,10 @@ export function publishing({ database, storage, tar }) {
         AND v.pending_publication)) ORDER BY released_at LIMIT 10`);
     for (const { box_name: name, version } of pending.rows) {
       try { await publish(db, name, version); } catch (error) { console.error("Publication retry failed:", error.message); }
+    }
+    const dirty = await db.query("SELECT name FROM boxes WHERE metadata_dirty ORDER BY name LIMIT 10");
+    for (const { name } of dirty.rows) {
+      try { await refreshMetadata(db, name); } catch (error) { console.error("Metadata refresh failed:", error.message); }
     }
     for (let count = 0; count < 20; count++) {
       const found = await db.transaction(async client => {
@@ -393,11 +427,12 @@ export function publishing({ database, storage, tar }) {
     }
     problem(404, "Publishing route not found.");
   }
-  async function uploadStockArchive(db, grant, request) {
+  async function uploadStockArchive(db, grant, request, allowArchive) {
     const { token_sha256: digest, box_name: name, version, provider, architecture, expected_sha256: sha256 } = grant;
     const bytes = Number(request.headers["content-length"]);
     // Even on a retry, verify the bytes Vagrant sends rather than trusting its declared checksum.
     const { value: { id, sha256: existingChecksum } } = await startUpload(db, digest, name, version, { provider, architecture, bytes, sha256 }, true);
+    allowArchive();
     try {
       if (id === null) {
         const verified = await inspectArchive(request, provider, architecture, tar);
@@ -446,7 +481,7 @@ export function publishing({ database, storage, tar }) {
   }
 
   const stockRoute = vagrantPublishing({
-    database, authorised, bearerDigest, list, createBox, createVersion, requestRelease, uploadStockArchive,
+    database, authorised, bearerDigest, list, createBox, createVersion, requestRelease, editMetadata, releaseRow, uploadStockArchive,
   });
   return { route, stockRoute, maintenance };
 }

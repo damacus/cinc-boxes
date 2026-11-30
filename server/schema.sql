@@ -135,3 +135,5 @@ ALTER TABLE boxes ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAU
 ALTER TABLE releases ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT now();
 ALTER TABLE vagrant_providers ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT now();
 ALTER TABLE variants ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT now();
+
+ALTER TABLE boxes ADD COLUMN IF NOT EXISTS metadata_dirty boolean NOT NULL DEFAULT false;

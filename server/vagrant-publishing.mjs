@@ -50,7 +50,7 @@ function publicOnly(box) {
 }
 
 export function vagrantPublishing({
-  database, authorised, bearerDigest, list, createBox, createVersion, requestRelease, uploadStockArchive,
+  database, authorised, bearerDigest, list, createBox, createVersion, requestRelease, editMetadata, releaseRow, uploadStockArchive,
 }) {
   async function namespaceBoxes(db, digest, namespace) {
     await authorised(db, namespace, digest);
@@ -60,7 +60,7 @@ export function vagrantPublishing({
       .map(box => boxResponse(box, rows));
   }
 
-  return async function stockRoute(request, url, readJson, uploadOrigin) {
+  return async function stockRoute(request, url, readJson, uploadOrigin, allowArchive) {
     const db = await database();
     const [, , , resource, ...path] = url.pathname.split("/");
     const method = request.method;
@@ -68,7 +68,7 @@ export function vagrantPublishing({
       const { rows: [grant] } = await db.query(`DELETE FROM vagrant_upload_grants
         WHERE digest=$1 AND expires_at > now() RETURNING *`, [digestOf(path[0])]);
       if (!grant) problem(404, "Upload link is invalid or has expired. Request a new link.");
-      await uploadStockArchive(db, grant, request);
+      await uploadStockArchive(db, grant, request, allowArchive);
       return success({});
     }
 
@@ -102,7 +102,10 @@ export function vagrantPublishing({
         const description = box.short_description || box.description;
         if (description !== undefined) {
           if (typeof description !== "string" || !description.trim() || description.length > 250) problem(400, "Enter a description of up to 250 characters.");
-          await db.query("UPDATE boxes SET description=$2 WHERE name=$1", [name, description.trim()]);
+          await editMetadata(db, name, async client => {
+            await client.query("UPDATE boxes SET description=$2 WHERE name=$1", [name, description.trim()]);
+            return { refresh: true };
+          });
         }
       }
       const box = (await namespaceBoxes(db, digest, namespace)).find(item => item.name === shortName);
@@ -124,9 +127,12 @@ export function vagrantPublishing({
     if (path.length === 4 && method === "PUT") {
       const { description } = await resourcePayload(request, readJson, "version");
       if (description !== undefined && (typeof description !== "string" || description.length > 2000)) problem(400, "Release notes must be at most 2,000 characters.");
-      const { rows: [release] } = await db.query(`UPDATE releases SET notes=COALESCE($3,notes)
-        WHERE box_name=$1 AND version=$2 RETURNING *`, [name, version, description?.trim()]);
-      if (!release) problem(404, "Version not found.");
+      const release = await editMetadata(db, name, async client => {
+        const { rows: [row] } = await client.query(`UPDATE releases SET notes=COALESCE($3,notes)
+          WHERE box_name=$1 AND version=$2 RETURNING *`, [name, version, description?.trim()]);
+        if (!row) problem(404, "Version not found.");
+        return { value: row, refresh: row.status === "published" };
+      });
       return success({ version, status: release.status === "published" ? "active" : "unreleased", description: release.notes, created_at: release.created_at });
     }
 
@@ -142,28 +148,31 @@ export function vagrantPublishing({
       if (checksum !== null && (provider.checksum_type !== "sha256" || !/^[a-f0-9]{64}$/.test(checksum))) problem(400, "Enter a valid SHA-256 checksum.");
       const defaultArchitecture = provider.default_architecture ?? null;
       if (defaultArchitecture !== null && typeof defaultArchitecture !== "boolean") problem(400, "Choose whether this is the default architecture.");
-      const { rows: [declared] } = await db.query(`INSERT INTO vagrant_providers
-        (box_name,version,provider,architecture,expected_sha256,default_architecture)
-        SELECT box_name,version,$3,$4,$5,$6 FROM releases WHERE box_name=$1 AND version=$2
-        ON CONFLICT (box_name,version,provider,architecture) DO UPDATE
-          SET expected_sha256=COALESCE(EXCLUDED.expected_sha256,vagrant_providers.expected_sha256),
-              default_architecture=COALESCE(EXCLUDED.default_architecture,vagrant_providers.default_architecture)
-        RETURNING *`,
-      [name, version, providerKey, arch, checksum, defaultArchitecture]);
-      if (!declared) problem(404, "Version not found.");
+      const declared = await editMetadata(db, name, async client => {
+        const release = await releaseRow(client, name, version);
+        const { rows: [verified] } = await client.query(`SELECT sha256, pending_publication FROM variants
+          WHERE box_name=$1 AND version=$2 AND provider=$3 AND architecture=$4`, [name, version, providerKey, arch]);
+        if (verified && checksum !== null && checksum !== verified.sha256) problem(409, "That variant already references different bytes.");
+        const { rows: [row] } = await client.query(`INSERT INTO vagrant_providers
+          (box_name,version,provider,architecture,expected_sha256,default_architecture)
+          VALUES ($1,$2,$3,$4,$5,$6)
+          ON CONFLICT (box_name,version,provider,architecture) DO UPDATE
+            SET expected_sha256=COALESCE(EXCLUDED.expected_sha256,vagrant_providers.expected_sha256),
+                default_architecture=COALESCE(EXCLUDED.default_architecture,vagrant_providers.default_architecture)
+          RETURNING *`, [name, version, providerKey, arch, verified?.sha256 ?? checksum, defaultArchitecture]);
+        return { value: row, refresh: release.status === "published" && verified && !verified.pending_publication };
+      });
       return success(providerResponse(providerKey, arch, declared.expected_sha256, declared.default_architecture, declared.created_at), method === "POST" ? 201 : 200);
     }
-    if (action === "provider" && path.length === 8 && upload === "upload" && method === "GET") {
+    if (action === "provider" && upload === "upload" && method === "GET"
+        && (path.length === 8 || (path.length === 9 && path[8] === "direct"))) {
       const grant = randomBytes(32).toString("hex");
       const result = await db.query(`INSERT INTO vagrant_upload_grants
         (digest,token_sha256,box_name,version,provider,architecture,expected_sha256,expires_at)
-        SELECT $1,$2,box_name,version,provider,architecture,expected_sha256,now() + interval '15 minutes'
-        FROM vagrant_providers WHERE box_name=$3 AND version=$4 AND provider=$5 AND architecture=$6
-        UNION ALL
-        SELECT $1,$2,box_name,version,provider,architecture,sha256,now() + interval '15 minutes'
-        FROM variants WHERE box_name=$3 AND version=$4 AND provider=$5 AND architecture=$6
-          AND NOT EXISTS (SELECT 1 FROM vagrant_providers
-            WHERE box_name=$3 AND version=$4 AND provider=$5 AND architecture=$6)`,
+        SELECT $1,$2,$3,$4,$5,$6,COALESCE(v.sha256,p.expected_sha256),now() + interval '15 minutes'
+        FROM (SELECT * FROM variants WHERE box_name=$3 AND version=$4 AND provider=$5 AND architecture=$6) v
+        FULL JOIN (SELECT * FROM vagrant_providers WHERE box_name=$3 AND version=$4 AND provider=$5 AND architecture=$6) p
+          USING (box_name,version,provider,architecture)`,
       [digestOf(grant), digest, name, version, providerName, architecture]);
       if (!result.rowCount) problem(404, "Provider not found.");
       return success({ upload_path: new URL(`/api/v2/upload/${grant}`, uploadOrigin).href });
