@@ -1,3 +1,7 @@
+---
+status: accepted
+---
+
 # Publish original Artifacts from RustFS
 
 Store the original .box bytes in a private S3-compatible RustFS bucket under immutable SHA-256 keys. Stream resumable multipart uploads through any app replica and expire abandoned staging after 24 hours of inactivity. Application replicas share PostgreSQL and RustFS, so they require no application persistent volume.

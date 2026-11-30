@@ -2,7 +2,11 @@
 layout: cinc
 ---
 <p><a href="{{ '/adr/' | relative_url }}">All architecture decision records</a></p>
-{% if resource.data.status %}
-<p><strong>Status</strong> {{ resource.data.status | escape }}</p>
-{% endif %}
+<p class="adr-detail-status">
+  <strong>Status</strong>
+  <span class="adr-status" data-status="{{ resource.data.adr_status }}">{{ resource.data.adr_status | capitalize }}</span>
+  {% if resource.data.adr_status_note %}
+    <span class="adr-status-note">{{ resource.data.adr_status_note | escape }}</span>
+  {% endif %}
+</p>
 {{ content }}

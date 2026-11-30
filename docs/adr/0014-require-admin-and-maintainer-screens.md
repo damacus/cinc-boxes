@@ -1,3 +1,7 @@
+---
+status: accepted
+---
+
 # Require admin and maintainer screens at launch
 
 Public launch includes an admin UI for granting and revoking publisher access, revoking CLI tokens, reviewing an audit history, and moderating releases. Maintainers can see their namespaces, drafts and upload status and manage their own CLI tokens from their accounts.

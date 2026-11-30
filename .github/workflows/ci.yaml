@@ -53,13 +53,17 @@ jobs:
           const adrIndex = await fetch(origin + "/docs/adr/");
           assert.equal(adrIndex.status, 200);
           const superseded = "/docs/adr/0010-serve-the-public-registry-under-boxes/";
-          assert.ok((await adrIndex.text()).includes('href="' + superseded + '"'));
+          const indexHtml = await adrIndex.text();
+          assert.ok(indexHtml.includes('href="' + superseded + '"'));
+          assert.ok(indexHtml.includes('<th scope="col">Status</th>'));
+          assert.ok(indexHtml.includes('data-status="accepted">Accepted</span>'));
 
           const decision = await fetch(origin + superseded);
           assert.equal(decision.status, 200);
           const html = await decision.text();
           const replacement = "../0016-propose-hosting-bento-boxes-at-cinc/";
-          assert.match(html, /superseded by ADR 0016/);
+          assert.ok(html.includes('data-status="superseded">Superseded</span>'));
+          assert.ok(html.includes('by ADR 0016'));
           assert.doesNotMatch(html, /href="\/docs\/adr\/" aria-current="page"/);
           assert.ok(html.includes('href="' + replacement + '"'));
           assert.equal((await fetch(new URL(replacement, decision.url))).status, 200);

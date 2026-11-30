@@ -22,6 +22,14 @@ end
 Bridgetown::Hooks.register :adr, :post_read do |resource|
   resource.data.layout = "adr"
   resource.data.adr_number = resource.basename_without_ext.split("-", 2).first
+  status = resource.data.status.to_s.strip
+  if (supersession = /\Asuperseded\s+by\s+(.+)\z/i.match(status))
+    resource.data.adr_status_note = "by #{supersession[1]}"
+    status = "superseded"
+  end
+  status = status.downcase
+  standard_statuses = %w[proposed accepted blocked rejected deprecated superseded]
+  resource.data.adr_status = standard_statuses.include?(status) ? status : "unspecified"
   content = resource.content.sub(/^# (.+)\r?\n/) do
     resource.data.title = Regexp.last_match(1).strip
     ""
