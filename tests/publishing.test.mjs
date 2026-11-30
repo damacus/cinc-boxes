@@ -65,6 +65,16 @@ test("a resumed upload publishes immutable bytes and Vagrant still sees them dur
   await expect(await api(first, startUpload, "POST", { ...parameters, sha256: undefined }), 400);
   const created = await (await expect(await api(first, startUpload, "POST", parameters), 201)).json();
   const upload = `/api/publish/uploads/${created.id}`;
+  const stockName = `capacity-${randomUUID()}`;
+  const stockPath = `/api/v2/box/smoke/${stockName}`;
+  await expect(await api(first, "/api/v2/boxes", "POST", { box: { username: "smoke", name: stockName } }), 201);
+  await expect(await api(first, `${stockPath}/versions`, "POST", { version: { version: "1.0.0" } }), 201);
+  await expect(await api(first, `${stockPath}/version/1.0.0/providers`, "POST", {
+    provider: { name: "parallels", architecture: "arm64" },
+  }), 201);
+  const grant = await expect(await api(first, `${stockPath}/version/1.0.0/provider/parallels/arm64/upload`), 200);
+  const stockUpload = new URL((await grant.json()).upload_path).pathname;
+
   function startPart() {
     const stream = request(first + `${upload}/parts/1`, {
       method: "PUT",
@@ -94,6 +104,7 @@ test("a resumed upload publishes immutable bytes and Vagrant still sees them dur
     } finally {
       extra.stream.destroy();
     }
+    await expect(await api(first, stockUpload, "PUT", archive), 503);
 
     paused[0].stream.end(archive.subarray(512, created.partSize));
     const [receivedPart] = await paused[0].response;
@@ -102,6 +113,8 @@ test("a resumed upload publishes immutable bytes and Vagrant still sees them dur
   } finally {
     paused.forEach(({ stream }) => stream.destroy());
   }
+  await expect(await api(first, stockUpload, "PUT", archive), 200);
+  await expect(await api(first, stockUpload, "PUT", archive), 404);
   const resumed = await (await expect(await api(second, startUpload, "POST", parameters), 200)).json();
   assert.equal(resumed.id, created.id);
   assert.deepEqual(resumed.parts, [{ partNumber: 1, bytes: created.partSize }]);

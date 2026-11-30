@@ -458,9 +458,7 @@ export function publishing({ database, storage, tar }) {
     const bytes = Number(request.headers["content-length"]);
     // Even on a retry, verify the bytes Vagrant sends rather than trusting its declared checksum.
     const { value: { id, sha256: existingChecksum } } = await startUpload(db, digest, name, version, { provider, architecture, bytes, sha256 }, true);
-    let releaseSlot;
     try {
-      releaseSlot = reserveUpload();
       allowArchive();
       if (id === null) {
         const verified = await inspectArchive(request, provider, architecture, tar);
@@ -501,15 +499,13 @@ export function publishing({ database, storage, tar }) {
     } catch (error) {
       if (id !== null) await db.query("UPDATE upload_sessions SET status='abandoned' WHERE id=$1 AND status IN ('open','completing')", [id]);
       throw error;
-    } finally {
-      releaseSlot?.();
     }
     const { rows: [release] } = await db.query("SELECT status FROM releases WHERE box_name=$1 AND version=$2", [name, version]);
     if (release && release.status !== "draft") await publish(db, name, version);
   }
 
   const stockRoute = vagrantPublishing({
-    database, authorised, bearerDigest, list, createBox, createVersion, requestRelease, editMetadata, releaseRow, uploadStockArchive,
+    database, authorised, bearerDigest, list, createBox, createVersion, requestRelease, editMetadata, releaseRow, reserveUpload, uploadStockArchive,
   });
   return { route, stockRoute, maintenance };
 }

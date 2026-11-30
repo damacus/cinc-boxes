@@ -50,7 +50,7 @@ function publicOnly(box) {
 }
 
 export function vagrantPublishing({
-  database, authorised, bearerDigest, list, createBox, createVersion, requestRelease, editMetadata, releaseRow, uploadStockArchive,
+  database, authorised, bearerDigest, list, createBox, createVersion, requestRelease, editMetadata, releaseRow, reserveUpload, uploadStockArchive,
 }) {
   async function namespaceBoxes(db, digest, namespace, name = null) {
     await authorised(db, namespace, digest);
@@ -70,11 +70,23 @@ export function vagrantPublishing({
     const [, , , resource, ...path] = url.pathname.split("/");
     const method = request.method;
     if (resource === "upload" && method === "PUT" && path.length === 1 && /^[a-f0-9]{64}$/.test(path[0])) {
-      const { rows: [grant] } = await db.query(`DELETE FROM vagrant_upload_grants
-        WHERE digest=$1 AND expires_at > now() RETURNING *`, [digestOf(path[0])]);
-      if (!grant) problem(404, "Upload link is invalid or has expired. Request a new link.");
-      await uploadStockArchive(db, grant, request, allowArchive);
-      return success({});
+      const grantDigest = digestOf(path[0]);
+      const activeGrant = "digest=$1 AND expires_at > now()";
+      const link = await db.query(`SELECT 1 FROM vagrant_upload_grants WHERE ${activeGrant}`, [grantDigest]);
+      if (!link.rowCount) problem(404, "Upload link is invalid or has expired. Request a new link.");
+
+      // Capacity errors are retryable with the same link. Once a slot is
+      // available, the atomic DELETE still admits only one use of that link.
+      const releaseSlot = reserveUpload();
+      try {
+        const { rows: [grant] } = await db.query(`DELETE FROM vagrant_upload_grants
+          WHERE ${activeGrant} RETURNING *`, [grantDigest]);
+        if (!grant) problem(404, "Upload link is invalid or has expired. Request a new link.");
+        await uploadStockArchive(db, grant, request, allowArchive);
+        return success({});
+      } finally {
+        releaseSlot();
+      }
     }
 
     const digest = bearerDigest(request);
