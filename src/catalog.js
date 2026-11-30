@@ -3,7 +3,7 @@ export const providers = {
   vsphere: "vSphere", aws: "AWS", cloudstack: "CloudStack", digitalocean: "DigitalOcean",
   google: "Google Cloud", hyperv: "Hyper-V", libvirt: "Libvirt", lxc: "LXC",
   openstack: "OpenStack", parallels: "Parallels", rackspace: "Rackspace", softlayer: "SoftLayer",
-  veertu: "Veertu", vmware_desktop: "VMware Desktop", vmware_fusion: "VMware Fusion",
+  utm: "UTM", veertu: "Veertu", vmware_desktop: "VMware Desktop", vmware_fusion: "VMware Fusion",
   vmware_ovf: "VMware OVF", vmware_workstation: "VMware Workstation", xenserver: "XenServer",
 };
 

@@ -145,8 +145,10 @@ async function main() {
   const records = JSON.parse(await readFile(plan, "utf8"));
   if (!Array.isArray(records)) throw new Error("The import plan must be an array.");
   const releases = new Map();
+  const heldReleases = new Set();
   const held = [];
   for (const entry of records) {
+    const releaseKey = `${entry?.name}@${entry?.version}`;
     const label = [entry?.name, entry?.version, entry?.provider, entry?.architecture].join(" ");
     try {
       if (typeof entry?.file !== "string" || basename(entry.file) !== entry.file) throw new Error("The plan must identify the file by its filename.");
@@ -157,15 +159,17 @@ async function main() {
       if (publish) {
         const result = await importVariant({ origin, token, record, verified });
         status = result.reused ? "unchanged" : "staged";
-        releases.set(`${record.name}@${record.version}`, record);
+        releases.set(releaseKey, record);
       }
       console.log(JSON.stringify({ status, variant: label, ...verified }));
     } catch (error) {
       held.push(label);
+      heldReleases.add(releaseKey);
       console.error(JSON.stringify({ status: "held", variant: label, reason: error.message }));
     }
   }
-  for (const record of releases.values()) {
+  for (const [releaseKey, record] of releases) {
+    if (heldReleases.has(releaseKey)) continue;
     try {
       await publishRelease({ origin, token, name: record.name, version: record.version });
       console.log(JSON.stringify({ status: "published", name: record.name, version: record.version }));
