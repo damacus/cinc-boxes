@@ -7,6 +7,7 @@ import { pipeline } from "node:stream/promises";
 import { architectures, providers } from "../src/catalog.js";
 import { openDatabase } from "./database.mjs";
 import { createObjectStore } from "./object-store.mjs";
+import { isVagrantPublishingPath } from "./vagrant-publishing.mjs";
 import { problem } from "./archives.mjs";
 import { artifactKey, metadataKey, provisionMaintainers, publishedArtifactKey, publishing } from "./publishing.mjs";
 
@@ -34,6 +35,14 @@ async function readJson(request) {
   return value;
 }
 
+function defaultArchitecture(artifacts, provider) {
+  const candidates = artifacts.filter(artifact => artifact.provider === provider && artifact.defaultArchitecture !== false);
+  return candidates.find(artifact => artifact.defaultArchitecture === true)
+    ?? candidates.find(artifact => artifact.architecture === "amd64")
+    ?? candidates.find(artifact => artifact.architecture === "arm64")
+    ?? candidates[0];
+}
+
 function boxMetadata(box, origin) {
   return {
     name: box.name,
@@ -45,9 +54,7 @@ function boxMetadata(box, origin) {
       providers: version.artifacts.map(artifact => ({
         name: artifact.provider,
         architecture: artifact.architecture,
-        default_architecture: artifact === (version.artifacts.find(other => other.provider === artifact.provider && other.architecture === "amd64")
-          ?? version.artifacts.find(other => other.provider === artifact.provider && other.architecture === "arm64")
-          ?? version.artifacts.find(other => other.provider === artifact.provider)),
+        default_architecture: artifact === defaultArchitecture(version.artifacts, artifact.provider),
         url: new URL(artifact.path, origin).href,
         checksum_type: "sha256",
         checksum: artifact.sha256,
@@ -127,6 +134,7 @@ export function createRegistry(env = process.env) {
   const storage = createObjectStore(env);
   const client = resolve("dist/client");
   const publicOrigin = env.BOX_PUBLIC_ORIGIN ? new URL(env.BOX_PUBLIC_ORIGIN).origin : undefined;
+  const uploadOrigin = env.BOX_UPLOAD_ORIGIN ? new URL(env.BOX_UPLOAD_ORIGIN).origin : publicOrigin;
   const tar = env.BOX_TAR || (process.platform === "darwin" ? "/usr/bin/tar" : "bsdtar");
   const metadata = new RegExp(`^/(?:api/v1/box|api/v2/vagrant)/(${boxName})$`);
   const explicitMetadata = new RegExp(`^/metadata/(${boxName})\\.json$`);
@@ -162,6 +170,15 @@ export function createRegistry(env = process.env) {
       const result = await publisher.route(request, url, readJson);
       return json(response, result.status, result.value);
     }
+    if (isVagrantPublishingPath(pathname)) {
+      if (request.method === "PUT" && pathname.startsWith("/api/v2/upload/")) {
+        // Large stock uploads are streamed and verified before returning success.
+        request.setTimeout(45_000);
+        response.setTimeout(35 * 60 * 1000);
+      }
+      const result = await publisher.stockRoute(request, url, readJson, uploadOrigin || origin);
+      return json(response, result.status, result.value);
+    }
     if (!["GET", "HEAD"].includes(request.method)) problem(405, "Method not allowed.");
     if (pathname === "/health") return json(response, 200, { ok: true });
     if (pathname === "/api/catalogue") return json(response, 200, await (await database()).catalogue(catalogueQuery(url.searchParams)));
@@ -192,7 +209,7 @@ export function createRegistry(env = process.env) {
       json(response, status, { error: message });
     });
   });
-  server.requestTimeout = 120000;
+  server.requestTimeout = 35 * 60 * 1000;
   server.setTimeout(45000, socket => socket.destroy());
   let work;
   const timer = setInterval(() => {

@@ -120,3 +120,72 @@ test("a resumed upload publishes immutable bytes and Vagrant still sees them dur
   assert.equal(page.total, 1);
   assert.equal(page.boxes[0].name, name);
 });
+
+test("stock publishing can append an architecture, retry an upload and preserve immutable bytes", { skip }, async t => {
+  const token = randomUUID();
+  const namespace = `stock-${randomUUID()}`;
+  const name = `${namespace}/fixture`;
+  const working = mkdtempSync(join(tmpdir(), "cinc-stock-test-"));
+  t.after(() => rmSync(working, { recursive: true, force: true }));
+
+  function archive(architecture, diskSize) {
+    writeFileSync(join(working, "metadata.json"), JSON.stringify({ provider: "virtualbox", architecture }));
+    writeFileSync(join(working, "disk.img"), Buffer.alloc(diskSize));
+    return execFileSync("tar", ["-cf", "-", "-C", working, "metadata.json", "disk.img"], { maxBuffer: 16 * 1024 ** 2 });
+  }
+
+  const downloadOrigin = "https://boxes.example.test";
+  const registry = createRegistry({ ...process.env, DATABASE_URL: database, BOX_S3_PREFIX: `stock-test-${randomUUID()}`,
+    BOX_NAMESPACE_MAINTAINERS: JSON.stringify({ [namespace]: digest(token) }),
+    BOX_PUBLIC_ORIGIN: downloadOrigin, BOX_UPLOAD_ORIGIN: "http://localhost" });
+  registry.server.listen(0, "127.0.0.1");
+  await once(registry.server, "listening");
+  t.after(() => registry.close());
+  const origin = `http://127.0.0.1:${registry.server.address().port}`;
+
+  async function api(path, expected, method = "GET", body, auth = true) {
+    const headers = auth ? { Authorization: `Bearer ${token}` } : {};
+    if (body && !Buffer.isBuffer(body)) headers["Content-Type"] = "application/json";
+    const response = await fetch(origin + path, { method, headers, body: Buffer.isBuffer(body) ? body : JSON.stringify(body) });
+    assert.equal(response.status, expected, response.ok ? undefined : await response.clone().text());
+    return response;
+  }
+
+  const box = `/api/v2/box/${name}`;
+  const version = `${box}/version/1.0.0`;
+  const publicMetadata = `/api/v2/vagrant/${name}`;
+  const identity = await (await api("/api/v2/authenticate", 200)).json();
+  assert.equal(identity.user.username, namespace);
+  await api("/api/v2/authenticate", 401, "GET", undefined, false);
+  const boxAttributes = { username: namespace, name: "fixture" };
+  await api("/api/v2/boxes", 422, "POST", { box: { ...boxAttributes, is_private: true } });
+  const created = await (await api("/api/v2/boxes", 201, "POST", { box: boxAttributes })).json();
+  assert.ok(created.created_at);
+  await api(`${box}/versions`, 201, "POST", { version: { version: "1.0.0" } });
+
+  async function upload(architecture, bytes, expected) {
+    const { upload_path: url } = await (await api(`${version}/provider/virtualbox/${architecture}/upload`, 200)).json();
+    assert.equal(new URL(url).origin, "http://localhost");
+    await api(new URL(url).pathname, expected, "PUT", bytes, false);
+    await api(new URL(url).pathname, 404, "PUT", bytes, false);
+  }
+
+  const arm = archive("arm64", 1024);
+  const amd = archive("amd64", 9 * 1024 ** 2);
+  await api(`${version}/providers`, 201, "POST", { provider: { name: "virtualbox", architecture: "arm64", default_architecture: false } });
+  await upload("arm64", arm, 200);
+  await api(publicMetadata, 404, "GET", undefined, false);
+  await api(`${version}/release`, 200, "PUT");
+  await api(`${version}/providers`, 201, "POST", { provider: { name: "virtualbox", architecture: "amd64", default_architecture: true } });
+  await upload("amd64", amd, 200);
+  await upload("arm64", arm, 200);
+  await upload("arm64", archive("arm64", 8192), 409);
+  const { versions: [release] } = await (await api(publicMetadata, 200, "GET", undefined, false)).json();
+  assert.deepEqual(release.providers.map(provider => [provider.architecture, provider.default_architecture, provider.checksum]),
+    [["amd64", true, digest(amd)], ["arm64", false, digest(arm)]]);
+  for (const provider of release.providers) {
+    assert.equal(provider.url, `${downloadOrigin}/artifacts/${provider.checksum}.box`);
+    const downloaded = await api(new URL(provider.url).pathname, 200, "GET", undefined, false);
+    assert.equal(digest(Buffer.from(await downloaded.arrayBuffer())), provider.checksum);
+  }
+});

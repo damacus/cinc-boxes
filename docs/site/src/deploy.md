@@ -68,7 +68,8 @@ your usual secrets manager. Use the following keys:
 | `DATABASE_URL` | PostgreSQL connection URI. |
 | `BOX_S3_ENDPOINT`, `BOX_S3_BUCKET` | Private S3-compatible endpoint and bucket. |
 | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | Credentials scoped to the bucket or prefix. |
-| `BOX_PUBLIC_ORIGIN` | Public HTTPS origin used to build metadata and download URLs. |
+| `BOX_PUBLIC_ORIGIN` | Public HTTPS origin used in Vagrant download URLs. |
+| `BOX_UPLOAD_ORIGIN` | Optional origin that Vagrant can reach for stock publisher uploads. Defaults to `BOX_PUBLIC_ORIGIN` when set or the local registry address otherwise. Set it to the local Compose address when testing uploads with a different download origin. |
 | `BOX_NAMESPACE_MAINTAINERS` | JSON mapping namespaces to SHA-256 digests of verified maintainers' high-entropy tokens. Required for initial publishing access. |
 | `BOX_S3_PREFIX`, `BOX_S3_REGION` | Optional object prefix and S3 region. |
 
