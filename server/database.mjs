@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import pg from "pg";
 
 const schema = await readFile(new URL("schema.sql", import.meta.url), "utf8");
+const schemaVersion = 1;
 const { Pool } = pg;
 
 const catalogueQuery = `
@@ -129,7 +130,11 @@ export async function openDatabase(connectionString) {
   function ensureSchema() {
     initialization ??= runTransaction(async client => {
       await client.query("SELECT pg_advisory_xact_lock(634718216)");
+      await client.query("CREATE TABLE IF NOT EXISTS cinc_boxes_schema_migrations (version integer PRIMARY KEY)");
+      const applied = await client.query("SELECT 1 FROM cinc_boxes_schema_migrations WHERE version = $1", [schemaVersion]);
+      if (applied.rowCount) return;
       await client.query(schema);
+      await client.query("INSERT INTO cinc_boxes_schema_migrations (version) VALUES ($1)", [schemaVersion]);
     }).catch(error => {
       initialization = undefined;
       throw error;
