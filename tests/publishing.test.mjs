@@ -6,6 +6,8 @@ import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { once } from "node:events";
+import { request } from "node:http";
+import { setTimeout as wait } from "node:timers/promises";
 import { openDatabase } from "../server/database.mjs";
 import { createObjectStore } from "../server/object-store.mjs";
 import { createRegistry } from "../server/index.mjs";
@@ -27,8 +29,8 @@ test("a resumed upload publishes immutable bytes and Vagrant still sees them dur
   const name = `smoke/box-${randomUUID()}`;
 
   const replicas = new Map();
-  async function start(overrides = {}) {
-    const registry = createRegistry({ ...env, ...overrides });
+  async function start(overrides = {}, options) {
+    const registry = createRegistry({ ...env, ...overrides }, options);
     registry.server.listen(0, "127.0.0.1");
     await once(registry.server, "listening");
     t.after(() => registry.close());
@@ -47,7 +49,7 @@ test("a resumed upload publishes immutable bytes and Vagrant still sees them dur
     return response;
   }
 
-  const first = await start();
+  const first = await start({}, { requestBodyTimeoutMs: 300 });
   const second = await start();
   const box = new URLSearchParams({ box: name });
   const release = new URLSearchParams({ box: name, version: "1.0.0" });
@@ -63,7 +65,60 @@ test("a resumed upload publishes immutable bytes and Vagrant still sees them dur
   await expect(await api(first, startUpload, "POST", { ...parameters, sha256: undefined }), 400);
   const created = await (await expect(await api(first, startUpload, "POST", parameters), 201)).json();
   const upload = `/api/publish/uploads/${created.id}`;
-  await expect(await api(first, `${upload}/parts/1`, "PUT", archive.subarray(0, created.partSize)), 200);
+  // Give the stock fixture its own digest so the resumed browser upload
+  // must promote its own archive instead of finding an existing object.
+  writeFileSync(join(working, "disk.img"), Buffer.alloc(8 * 1024 ** 2, 24));
+  const stockArchive = execFileSync("tar", ["-cf", "-", "-C", working, "metadata.json", "disk.img"], { maxBuffer: 16 * 1024 ** 2 });
+  const stockName = `capacity-${randomUUID()}`;
+  const stockPath = `/api/v2/box/smoke/${stockName}`;
+  await expect(await api(first, "/api/v2/boxes", "POST", { box: { username: "smoke", name: stockName } }), 201);
+  await expect(await api(first, `${stockPath}/versions`, "POST", { version: { version: "1.0.0" } }), 201);
+  await expect(await api(first, `${stockPath}/version/1.0.0/providers`, "POST", {
+    provider: { name: "parallels", architecture: "arm64" },
+  }), 201);
+  const grant = await expect(await api(first, `${stockPath}/version/1.0.0/provider/parallels/arm64/upload`), 200);
+  const stockUpload = new URL((await grant.json()).upload_path).pathname;
+
+  function startPart() {
+    const stream = request(first + `${upload}/parts/1`, {
+      method: "PUT",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/octet-stream", "Content-Length": created.partSize },
+    });
+    stream.setTimeout(3000, () => stream.destroy(new Error("Archive part did not complete")));
+    const response = once(stream, "response");
+    void response.catch(() => {});
+    stream.write(archive.subarray(0, 512));
+    return { stream, response };
+  }
+
+  const paused = Array.from({ length: 8 }, startPart);
+  try {
+    await wait(400); // All parts outlive the ordinary 300 ms deadline.
+    const list = await fetch(first + protectedPath, {
+      headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(1000),
+    });
+    assert.equal(list.status, 200, "paused clients leave publishing connections available");
+    await list.json();
+
+    const extra = startPart();
+    try {
+      const [overCapacity] = await extra.response;
+      assert.equal(overCapacity.statusCode, 503);
+      overCapacity.resume();
+    } finally {
+      extra.stream.destroy();
+    }
+    await expect(await api(first, stockUpload, "PUT", stockArchive), 503);
+
+    paused[0].stream.end(archive.subarray(512, created.partSize));
+    const [receivedPart] = await paused[0].response;
+    receivedPart.resume();
+    assert.equal(receivedPart.statusCode, 200);
+  } finally {
+    paused.forEach(({ stream }) => stream.destroy());
+  }
+  await expect(await api(first, stockUpload, "PUT", stockArchive), 200);
+  await expect(await api(first, stockUpload, "PUT", stockArchive), 404);
   const resumed = await (await expect(await api(second, startUpload, "POST", parameters), 200)).json();
   assert.equal(resumed.id, created.id);
   assert.deepEqual(resumed.parts, [{ partNumber: 1, bytes: created.partSize }]);
@@ -119,4 +174,199 @@ test("a resumed upload publishes immutable bytes and Vagrant still sees them dur
   const page = await (await expect(await fetch(`${first}/api/catalogue?${params}`), 200)).json();
   assert.equal(page.total, 1);
   assert.equal(page.boxes[0].name, name);
+});
+
+test("stock publishing can append an architecture, retry an upload and preserve immutable bytes", { skip }, async t => {
+  const token = randomUUID();
+  const namespace = `stock-${randomUUID()}`;
+  const name = `${namespace}/fixture`;
+  const working = mkdtempSync(join(tmpdir(), "cinc-stock-test-"));
+  t.after(() => rmSync(working, { recursive: true, force: true }));
+
+  function archive(architecture, diskSize) {
+    writeFileSync(join(working, "metadata.json"), JSON.stringify({ provider: "virtualbox", architecture }));
+    writeFileSync(join(working, "disk.img"), Buffer.alloc(diskSize));
+    return execFileSync("tar", ["-cf", "-", "-C", working, "metadata.json", "disk.img"], { maxBuffer: 16 * 1024 ** 2 });
+  }
+
+  const downloadOrigin = "https://boxes.example.test";
+  const env = { ...process.env, DATABASE_URL: database, BOX_S3_PREFIX: `stock-test-${randomUUID()}`,
+    BOX_NAMESPACE_MAINTAINERS: JSON.stringify({ [namespace]: digest(token) }),
+    BOX_PUBLIC_ORIGIN: downloadOrigin, BOX_UPLOAD_ORIGIN: "http://localhost" };
+  const registry = createRegistry(env, { requestBodyTimeoutMs: 300 });
+  registry.server.listen(0, "127.0.0.1");
+  await once(registry.server, "listening");
+  t.after(() => registry.close());
+  const origin = `http://127.0.0.1:${registry.server.address().port}`;
+
+  async function api(path, expected, method = "GET", body, auth = true) {
+    const headers = auth ? { Authorization: `Bearer ${token}` } : {};
+    if (body && !Buffer.isBuffer(body)) headers["Content-Type"] = "application/json";
+    const response = await fetch(origin + path, { method, headers, body: Buffer.isBuffer(body) ? body : JSON.stringify(body) });
+    assert.equal(response.status, expected, response.ok ? undefined : await response.clone().text());
+    return response;
+  }
+
+  const box = `/api/v2/box/${name}`;
+  const version = `${box}/version/1.0.0`;
+  const publicMetadata = `/api/v2/vagrant/${name}`;
+  const identity = await (await api("/api/v2/authenticate", 200)).json();
+  assert.equal(identity.user.username, namespace);
+  const unverified = await api("/api/v2/authenticate", 401, "GET", undefined, false);
+  assert.deepEqual(await unverified.json(), { errors: ["Enter a publishing token."] });
+  const slowJson = request(origin + "/api/v2/boxes", {
+    method: "POST",
+    headers: { Authorization: "Bearer unverified", "Content-Type": "application/json", "Content-Length": 20 },
+  });
+  slowJson.setTimeout(3000, () => slowJson.destroy(new Error("No body deadline was enforced")));
+  const timeout = once(slowJson, "response");
+  slowJson.write("{");
+  const [timedOut] = await timeout;
+  assert.equal(timedOut.statusCode, 408);
+  timedOut.resume();
+  slowJson.destroy();
+  const db = await openDatabase(database);
+  t.after(() => db.close());
+  const boxAttributes = { username: namespace, name: "fixture" };
+  await api("/api/v2/boxes", 422, "POST", { box: { ...boxAttributes, is_private: true } });
+  const created = await (await api("/api/v2/boxes", 201, "POST", { box: boxAttributes })).json();
+  assert.ok(created.created_at);
+  const reused = await (await api("/api/v2/boxes", 200, "POST", { box: boxAttributes })).json();
+  assert.equal(reused.created_at, created.created_at);
+  const versionAttributes = { version: { version: "1.0.0" } };
+  await api(`${box}/versions`, 201, "POST", versionAttributes);
+  await api(`${box}/versions`, 200, "POST", versionAttributes);
+
+  async function uploadLink(architecture, target = version, mode = "") {
+    const grant = await (await api(`${target}/provider/virtualbox/${architecture}/upload${mode}`, 200)).json();
+    const { upload_path: url } = grant;
+    assert.equal(grant.callback, undefined);
+    assert.equal(new URL(url).origin, "http://localhost");
+    return new URL(url).pathname;
+  }
+  async function upload(architecture, bytes, expected, target, mode) {
+    const link = await uploadLink(architecture, target, mode);
+    await api(link, expected, "PUT", bytes, false);
+    await api(link, 404, "PUT", bytes, false);
+  }
+
+  async function withStreamingUpload(architecture, bytes, target, use) {
+    const link = await uploadLink(architecture, `${box}/version/${target}`);
+    const stream = request(origin + link, { method: "PUT", headers: { "Content-Length": bytes.length } });
+    const responseStatus = new Promise((resolve, reject) => {
+      stream.once("response", response => {
+        response.resume();
+        resolve(response.statusCode);
+      });
+      stream.once("error", reject);
+    });
+    // A failed assertion may close the request before awaiting its response.
+    void responseStatus.catch(() => {});
+    const firstChunk = 512;
+    stream.write(bytes.subarray(0, firstChunk));
+    try {
+      const deadline = performance.now() + 5_000;
+      let session;
+      do {
+        const response = await db.query(`SELECT id FROM upload_sessions WHERE box_name=$1 AND version=$2
+          AND architecture=$3 AND stock_upload AND status='open'`, [name, target, architecture]);
+        [session] = response.rows;
+        if (session) break;
+        await wait(25);
+      } while (performance.now() < deadline);
+      assert.ok(session, "the streaming upload acquired its session");
+      await use(session.id, async () => {
+        stream.end(bytes.subarray(firstChunk));
+        return responseStatus;
+      });
+    } finally {
+      stream.destroy();
+    }
+  }
+
+  const arm = archive("arm64", 1024);
+  const amd = archive("amd64", 9 * 1024 ** 2);
+  await api(`${version}/providers`, 201, "POST", { provider: { name: "virtualbox", architecture: "arm64", default_architecture: false } });
+  await api(`${version}/providers`, 201, "POST", { provider: { name: "virtualbox", architecture: "amd64", default_architecture: true } });
+  await withStreamingUpload("amd64", amd, "1.0.0", async (_id, finish) => {
+    await upload("arm64", arm, 200, version, "/direct");
+    await api(publicMetadata, 404, "GET", undefined, false);
+    const releaseParameters = new URLSearchParams({ box: name, version: "1.0.0" });
+    await api(`/api/publish/release?${releaseParameters}`, 409, "POST");
+    await api(`${version}/release`, 200, "PUT");
+    const { versions: [first] } = await (await api(publicMetadata, 200, "GET", undefined, false)).json();
+    assert.deepEqual(first.providers.map(provider => provider.architecture), ["arm64"]);
+    await api(box, 200, "PUT", { box: { description: "Updated fixture description" } });
+    const edited = await (await api(publicMetadata, 200, "GET", undefined, false)).json();
+    assert.equal(edited.description, "Updated fixture description");
+    assert.deepEqual(edited.versions[0].providers.map(provider => provider.architecture), ["arm64"]);
+    await wait(400); // A valid grant allows the body to outlive the ordinary 300 ms deadline.
+    assert.equal(await finish(), 200);
+    await api(`${version}/release`, 200, "PUT");
+  });
+  await upload("arm64", arm, 200);
+  const replacement = archive("arm64", 8192);
+  await upload("arm64", replacement, 409);
+  const armProvider = `${version}/provider/virtualbox/arm64`;
+  const rejected = await api(armProvider, 409, "PUT", {
+    provider: { checksum: digest(replacement), checksum_type: "sha256" },
+  });
+  assert.deepEqual(await rejected.json(), { errors: ["That variant already references different bytes."] });
+  // A grant must still use the verified digest even if an older server left a stale declaration.
+  await db.query("UPDATE vagrant_providers SET expected_sha256=$2 WHERE box_name=$1 AND architecture='arm64'",
+    [name, digest(replacement)]);
+  await upload("arm64", arm, 200);
+  const { versions: [release] } = await (await api(publicMetadata, 200, "GET", undefined, false)).json();
+  assert.deepEqual(release.providers.map(provider => [provider.architecture, provider.default_architecture, provider.checksum]),
+    [["amd64", true, digest(amd)], ["arm64", false, digest(arm)]]);
+  for (const provider of release.providers) {
+    assert.equal(provider.url, `${downloadOrigin}/artifacts/${provider.checksum}.box`);
+    const downloaded = await api(new URL(provider.url).pathname, 200, "GET", undefined, false);
+    assert.equal(digest(Buffer.from(await downloaded.arrayBuffer())), provider.checksum);
+  }
+
+  await api(version, 200, "PUT", { version: { description: "Corrected release notes" } });
+  await api(armProvider, 200, "PUT", { provider: { default_architecture: true } });
+  await api(`${version}/provider/virtualbox/amd64`, 200, "PUT", { provider: { default_architecture: false } });
+  const snapshot = await (await api(publicMetadata, 200, "GET", undefined, false)).json();
+  assert.equal(snapshot.versions[0].description, "Corrected release notes");
+  assert.deepEqual(snapshot.versions[0].providers.map(provider => [provider.architecture, provider.default_architecture]),
+    [["amd64", false], ["arm64", true]]);
+
+  const duplicateBox = await (await api("/api/v2/boxes", 200, "POST", { box: boxAttributes })).json();
+  const duplicateVersion = await (await api(`${box}/versions`, 200, "POST", versionAttributes)).json();
+  assert.deepEqual(duplicateBox.versions, [duplicateVersion]);
+  assert.equal(duplicateVersion.status, "active");
+  assert.deepEqual(duplicateVersion.providers.map(({ architecture, checksum }) => [architecture, checksum]).sort(),
+    [["amd64", digest(amd)], ["arm64", digest(arm)]]);
+
+  const next = `${box}/version/1.0.1`;
+  await api(`${box}/versions`, 201, "POST", { version: { version: "1.0.1" } });
+  await api(`${next}/providers`, 201, "POST", { provider: { name: "virtualbox", architecture: "arm64" } });
+  await withStreamingUpload("arm64", arm, "1.0.1", async (id, finish) => {
+    await upload("arm64", arm, 409, next);
+    // Simulate the heartbeat loss from a dead replica without delaying CI.
+    await db.query("UPDATE upload_sessions SET last_activity=clock_timestamp()-interval '91 seconds' WHERE id=$1", [id]);
+    await upload("arm64", arm, 200, next);
+    assert.equal(await finish(), 410, "a late writer cannot complete an expired session");
+    await api(`${next}/release`, 200, "PUT");
+    const { rows: [abandoned] } = await db.query("SELECT status FROM upload_sessions WHERE id=$1", [id]);
+    assert.equal(abandoned.status, "abandoned");
+  });
+
+  const unavailable = createRegistry({ ...env, BOX_S3_ENDPOINT: "http://127.0.0.1:1" });
+  unavailable.server.listen(0, "127.0.0.1");
+  await once(unavailable.server, "listening");
+  t.after(() => unavailable.close());
+  const failedEdit = await fetch(`http://127.0.0.1:${unavailable.server.address().port}${version}`, {
+    method: "PUT",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ version: { description: "Recovered metadata edit" } }),
+  });
+  assert.equal(failedEdit.status, 503);
+  const duringOutage = await (await api(publicMetadata, 200, "GET", undefined, false)).json();
+  assert.equal(duringOutage.versions.find(item => item.version === "1.0.0").description, "Corrected release notes");
+  await registry.maintenance();
+  const recovered = await (await api(publicMetadata, 200, "GET", undefined, false)).json();
+  assert.equal(recovered.versions.find(item => item.version === "1.0.0").description, "Recovered metadata edit");
 });

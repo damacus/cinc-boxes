@@ -7,6 +7,7 @@ import { pipeline } from "node:stream/promises";
 import { architectures, providers } from "../src/catalog.js";
 import { openDatabase } from "./database.mjs";
 import { createObjectStore } from "./object-store.mjs";
+import { isVagrantPublishingPath } from "./vagrant-publishing.mjs";
 import { problem } from "./archives.mjs";
 import { artifactKey, metadataKey, provisionMaintainers, publishedArtifactKey, publishing } from "./publishing.mjs";
 
@@ -14,6 +15,7 @@ const types = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", "
   ".png": "image/png", ".woff2": "font/woff2", ".woff": "font/woff" };
 const boxName = "[a-z0-9][a-z0-9._-]{0,79}/[a-z0-9][a-z0-9._-]{0,79}";
 const uploadContentType = "application/octet-stream";
+const archiveTimeoutMs = 35 * 60 * 1000;
 
 function json(response, status, value) {
   response.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
@@ -34,6 +36,14 @@ async function readJson(request) {
   return value;
 }
 
+function defaultArchitecture(artifacts, provider) {
+  const candidates = artifacts.filter(artifact => artifact.provider === provider && artifact.defaultArchitecture !== false);
+  return candidates.find(artifact => artifact.defaultArchitecture === true)
+    ?? candidates.find(artifact => artifact.architecture === "amd64")
+    ?? candidates.find(artifact => artifact.architecture === "arm64")
+    ?? candidates[0];
+}
+
 function boxMetadata(box, origin) {
   return {
     name: box.name,
@@ -45,9 +55,7 @@ function boxMetadata(box, origin) {
       providers: version.artifacts.map(artifact => ({
         name: artifact.provider,
         architecture: artifact.architecture,
-        default_architecture: artifact === (version.artifacts.find(other => other.provider === artifact.provider && other.architecture === "amd64")
-          ?? version.artifacts.find(other => other.provider === artifact.provider && other.architecture === "arm64")
-          ?? version.artifacts.find(other => other.provider === artifact.provider)),
+        default_architecture: artifact === defaultArchitecture(version.artifacts, artifact.provider),
         url: new URL(artifact.path, origin).href,
         checksum_type: "sha256",
         checksum: artifact.sha256,
@@ -122,11 +130,12 @@ async function staticResponse(client, request, response, { pathname, search }) {
   else await pipeline(createReadStream(path), response);
 }
 
-export function createRegistry(env = process.env) {
+export function createRegistry(env = process.env, { requestBodyTimeoutMs = 120_000 } = {}) {
   if (!env.DATABASE_URL) throw new Error("Set DATABASE_URL for Cinc Boxes.");
   const storage = createObjectStore(env);
   const client = resolve("dist/client");
   const publicOrigin = env.BOX_PUBLIC_ORIGIN ? new URL(env.BOX_PUBLIC_ORIGIN).origin : undefined;
+  const uploadOrigin = env.BOX_UPLOAD_ORIGIN ? new URL(env.BOX_UPLOAD_ORIGIN).origin : publicOrigin;
   const tar = env.BOX_TAR || (process.platform === "darwin" ? "/usr/bin/tar" : "bsdtar");
   const metadata = new RegExp(`^/(?:api/v1/box|api/v2/vagrant)/(${boxName})$`);
   const explicitMetadata = new RegExp(`^/metadata/(${boxName})\\.json$`);
@@ -150,16 +159,21 @@ export function createRegistry(env = process.env) {
   }
 
   const publisher = publishing({ database, storage, tar });
-  async function handle(request, response) {
+  async function handle(request, response, context) {
     const origin = publicOrigin || `http://${request.headers.host}`;
     const url = new URL(request.url, origin);
     const { pathname } = url;
     if (pathname.startsWith("/api/publish/")) {
       if (request.method === "POST" && /^\/api\/publish\/uploads\/[^/]+\/complete$/.test(pathname)) {
         // Finalisation reads and verifies the full archive before returning JSON.
-        response.setTimeout(35 * 60 * 1000);
+        response.setTimeout(archiveTimeoutMs);
       }
-      const result = await publisher.route(request, url, readJson);
+      const result = await publisher.route(request, url, readJson, context.allowArchive);
+      return json(response, result.status, result.value);
+    }
+    if (isVagrantPublishingPath(pathname)) {
+      context.stock = true;
+      const result = await publisher.stockRoute(request, url, readJson, uploadOrigin || origin, context.allowArchive);
       return json(response, result.status, result.value);
     }
     if (!["GET", "HEAD"].includes(request.method)) problem(405, "Method not allowed.");
@@ -179,8 +193,34 @@ export function createRegistry(env = process.env) {
     return staticResponse(client, request, response, url);
   }
 
-  const server = createServer((request, response) => {
-    handle(request, response).catch(error => {
+  // Node's request timeout is server-wide. Use a per-request body deadline
+  // so only a validated archive PUT can receive the longer window.
+  const server = createServer({ requestTimeout: 0, headersTimeout: 60_000 }, (request, response) => {
+    let bodyTimer;
+    function limitBody(timeout) {
+      clearTimeout(bodyTimer);
+      bodyTimer = setTimeout(() => {
+        if (request.complete) return;
+        if (response.headersSent) return request.destroy();
+        response.setHeader("Connection", "close");
+        const message = "Timed out receiving the request body.";
+        json(response, 408, context.stock ? { errors: [message] } : { error: message });
+      }, timeout).unref();
+    }
+    const context = {
+      stock: false,
+      allowArchive() {
+        if (response.writableEnded || response.destroyed) return;
+        limitBody(archiveTimeoutMs);
+        // Keep the ordinary idle timeout while receiving bytes. Verification
+        // can take longer after the client has finished sending the archive.
+        request.once("end", () => response.setTimeout(archiveTimeoutMs));
+      },
+    };
+    limitBody(requestBodyTimeoutMs);
+    response.once("close", () => clearTimeout(bodyTimer));
+    handle(request, response, context).catch(error => {
+      if (response.writableEnded) return;
       if (response.headersSent || response.destroyed) return response.destroy();
       const unavailable = ["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "57P01", "57P03", "08006", "ETIMEDOUT"].includes(error.code)
         || error.$metadata || /^Connection terminated/.test(error.message);
@@ -189,10 +229,10 @@ export function createRegistry(env = process.env) {
       const message = error.status ? error.message : {
         404: "Not found.", 503: "The registry is temporarily unavailable. Try again.", 500: "Internal server error.",
       }[status];
-      json(response, status, { error: message });
+      if (!request.complete) response.setHeader("Connection", "close");
+      json(response, status, context.stock ? { errors: [message] } : { error: message });
     });
   });
-  server.requestTimeout = 120000;
   server.setTimeout(45000, socket => socket.destroy());
   let work;
   const timer = setInterval(() => {

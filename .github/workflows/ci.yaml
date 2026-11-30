@@ -78,6 +78,14 @@ jobs:
           assert.equal(createHash("sha256").update(Buffer.from(await asset.arrayBuffer())).digest("hex"), digest);
           assert.equal((await fetch(origin + "/docs/missing", { redirect: "manual" })).status, 404);
           NODE
+      - name: Run registry integration tests
+        run: |
+          # The test servers use their own object prefixes with this database.
+          docker compose stop registry
+          docker compose run --rm --no-deps -v "$PWD/tests:/app/tests:ro" registry sh -ec '
+            export BOX_TEST_DATABASE_URL="$DATABASE_URL" BOX_TEST_S3=1
+            node --test --test-concurrency=1 tests/database.test.mjs tests/object-store.test.mjs tests/publishing.test.mjs
+          '
       - if: failure()
         run: docker compose logs --no-color
       - if: always()

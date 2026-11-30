@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import pg from "pg";
 
 const schema = await readFile(new URL("schema.sql", import.meta.url), "utf8");
-const schemaVersion = 1;
+const schemaVersion = 3;
 const { Pool } = pg;
 
 const catalogueQuery = `
@@ -17,6 +17,7 @@ const catalogueQuery = `
           SELECT 1
           FROM variants AS variant
           WHERE variant.box_name = release.box_name AND variant.version = release.version
+            AND NOT variant.pending_publication
             AND (cardinality($2::text[]) = 0 OR variant.provider = ANY($2::text[]))
             AND ($3::text = '' OR variant.architecture = $3)
         )
@@ -45,6 +46,7 @@ const catalogueQuery = `
     FROM variants AS variant
     JOIN artifacts AS artifact USING (sha256)
     WHERE variant.box_name = selection.name AND variant.version = selection.version
+      AND NOT variant.pending_publication
       AND (cardinality($2::text[]) = 0 OR variant.provider = ANY($2::text[]))
       AND ($3::text = '' OR variant.architecture = $3)
   ) AS variants ON true
@@ -62,12 +64,15 @@ const boxQuery = `
         'provider', variant.provider,
         'architecture', variant.architecture,
         'bytes', artifact.bytes,
-        'sha256', artifact.sha256
+        'sha256', artifact.sha256,
+        'defaultArchitecture', declared.default_architecture
       ) ORDER BY variant.provider COLLATE "C", variant.architecture COLLATE "C"
     ) AS artifacts
     FROM variants AS variant
     JOIN artifacts AS artifact USING (sha256)
+    LEFT JOIN vagrant_providers AS declared USING (box_name, version, provider, architecture)
     WHERE variant.box_name = release.box_name AND variant.version = release.version
+      AND (NOT variant.pending_publication OR release.version = $2)
   ) AS variants
   WHERE box.name = $1 AND (
     release.status = 'published' OR (release.status = 'publishing' AND release.version = $2)

@@ -68,7 +68,8 @@ your usual secrets manager. Use the following keys:
 | `DATABASE_URL` | PostgreSQL connection URI. |
 | `BOX_S3_ENDPOINT`, `BOX_S3_BUCKET` | Private S3-compatible endpoint and bucket. |
 | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | Credentials scoped to the bucket or prefix. |
-| `BOX_PUBLIC_ORIGIN` | Public HTTPS origin used to build metadata and download URLs. |
+| `BOX_PUBLIC_ORIGIN` | Public HTTPS origin used in Vagrant download URLs. |
+| `BOX_UPLOAD_ORIGIN` | Optional origin that Vagrant can reach for stock publisher uploads. Defaults to `BOX_PUBLIC_ORIGIN` when set or the local registry address otherwise. Set it to the local Compose address when testing uploads with a different download origin. |
 | `BOX_NAMESPACE_MAINTAINERS` | JSON mapping namespaces to SHA-256 digests of verified maintainers' high-entropy tokens. Required for initial publishing access. |
 | `BOX_S3_PREFIX`, `BOX_S3_REGION` | Optional object prefix and S3 region. |
 
@@ -109,6 +110,14 @@ example if you manage your own database. Back up the catalogue and objects
 together, and test restoring them together. Set an S3 lifecycle rule for
 abandoned multipart uploads with `scripts/configure-bucket.mjs` or your
 object-store tooling.
+
+Stock Vagrant uploads renew a 90-second lease while they stream. If a replica
+dies mid-upload, wait for the lease to expire and rerun the publish command to
+get a fresh upload link. Browser uploads retain their 24-hour resume window.
+Bento jobs can upload different architectures of the same version in parallel.
+Each verified archive becomes downloadable after publication.
+Each registry replica accepts up to eight concurrent upload streams. Retry
+after a stream finishes if the server returns HTTP 503 for upload capacity.
 
 ## Build the documentation
 

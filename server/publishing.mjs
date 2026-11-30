@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { vagrantPublishing } from "./vagrant-publishing.mjs";
 import { architectures, providers } from "../src/catalog.js";
 import { inspectArchive, problem } from "./archives.mjs";
 
@@ -7,7 +8,9 @@ const versionPattern = /^\d{1,9}\.\d{1,9}\.\d{1,9}$/;
 const checksumPattern = /^[a-f0-9]{64}$/;
 const uploadLimit = 32 * 1024 ** 3;
 const partSize = 8 * 1024 ** 2;
-const inactivity = "24 hours";
+const maxStreamingUploads = 8;
+const stockHeartbeatMs = 15_000;
+const activeSince = "statement_timestamp() - CASE WHEN stock_upload THEN interval '90 seconds' ELSE interval '24 hours' END";
 const uuid = /^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/;
 
 export const artifactKey = checksum => `artifacts/${checksum}.box`;
@@ -56,6 +59,7 @@ function versionState(row) {
   return {
     version: row.version,
     notes: row.notes,
+    createdAt: row.created_at,
     state: row.status,
     releasedAt: row.status === "published" ? row.released_at : undefined,
     artifacts: row.artifacts || [],
@@ -63,23 +67,32 @@ function versionState(row) {
 }
 
 export function publishing({ database, storage, tar }) {
-  async function list(db, digest) {
+  let streamingUploads = 0;
+
+  function reserveUpload() {
+    if (streamingUploads >= maxStreamingUploads) problem(503, "Too many uploads in progress. Try again shortly.");
+    streamingUploads++;
+    return () => { streamingUploads--; };
+  }
+
+  async function list(db, digest, { namespace = null, name = null } = {}) {
     const verified = await db.query("SELECT 1 FROM namespace_maintainers WHERE token_sha256=$1 AND verified_at IS NOT NULL LIMIT 1", [digest]);
     if (!verified.rowCount) problem(403, "Enter a verified namespace publishing token.");
     const { rows } = await db.query(`
-      SELECT b.name, b.description, r.version, r.notes, r.status, r.released_at,
+      SELECT b.name, b.description, b.created_at AS box_created_at, r.version, r.notes, r.status, r.released_at, r.created_at,
         COALESCE((SELECT json_agg(json_build_object(
-          'provider', v.provider, 'architecture', v.architecture, 'sha256', v.sha256, 'bytes', a.bytes
+          'provider', v.provider, 'architecture', v.architecture, 'sha256', v.sha256, 'bytes', a.bytes, 'createdAt', v.created_at
         ) ORDER BY v.provider, v.architecture)
         FROM variants v JOIN artifacts a USING (sha256)
         WHERE v.box_name=b.name AND v.version=r.version), '[]') AS artifacts
       FROM boxes b JOIN namespace_maintainers m ON m.namespace=b.namespace
       LEFT JOIN releases r ON r.box_name=b.name
       WHERE m.token_sha256=$1 AND m.verified_at IS NOT NULL
-      ORDER BY b.name, r.released_at DESC NULLS FIRST, r.version DESC`, [digest]);
+        AND ($2::text IS NULL OR b.namespace=$2) AND ($3::text IS NULL OR b.name=$3)
+      ORDER BY b.name, r.released_at DESC NULLS FIRST, r.version DESC`, [digest, namespace, name]);
     const boxes = new Map();
     for (const row of rows) {
-      if (!boxes.has(row.name)) boxes.set(row.name, { name: row.name, description: row.description, versions: [] });
+      if (!boxes.has(row.name)) boxes.set(row.name, { name: row.name, description: row.description, createdAt: row.box_created_at, versions: [] });
       if (row.version) boxes.get(row.name).versions.push(versionState(row));
     }
     return [...boxes.values()];
@@ -94,7 +107,7 @@ export function publishing({ database, storage, tar }) {
   async function getSession(client, id, digest, lock = false) {
     if (!uuid.test(id)) problem(404, "Upload session not found.");
     const { rows } = await client.query(
-      `SELECT * FROM upload_sessions WHERE id=$1${lock ? " FOR UPDATE" : ""}`, [id],
+      `SELECT *, last_activity >= ${activeSince} AS active FROM upload_sessions WHERE id=$1${lock ? " FOR UPDATE" : ""}`, [id],
     );
     const session = rows[0];
     if (!session) problem(404, "Upload session not found.");
@@ -112,13 +125,13 @@ export function publishing({ database, storage, tar }) {
       parts: parts.map(({ partNumber, bytes }) => ({ partNumber, bytes })) };
   }
 
-  async function startUpload(db, digest, name, version, payload) {
+  async function startUpload(db, digest, name, version, payload, stockUpload = false) {
     const namespace = namespaceOf(name);
     const { provider, architecture, bytes, sha256, checksumOrigin = "local", sourceUrl = null, attestation = null } = payload;
     const expected = sha256;
     if (!Object.hasOwn(providers, provider) || !architectures.includes(architecture)) problem(400, "Choose a valid provider and architecture.");
     if (!Number.isSafeInteger(bytes) || bytes < 1 || bytes > uploadLimit) problem(400, "Box must be between 1 byte and 32 GiB.");
-    if (typeof expected !== "string" || !checksumPattern.test(expected)) problem(400, "A valid SHA-256 is required to resume an upload.");
+    if (!(stockUpload && expected === null) && (typeof expected !== "string" || !checksumPattern.test(expected))) problem(400, "A valid SHA-256 is required to resume an upload.");
     if (!["local", "upstream"].includes(checksumOrigin)) problem(400, "Choose a valid checksum origin.");
     if (sourceUrl !== null && (typeof sourceUrl !== "string" || sourceUrl.length > 2048 || !/^https?:\/\//.test(sourceUrl))) {
       problem(400, "Provide an HTTP or HTTPS provenance URL.");
@@ -132,61 +145,79 @@ export function publishing({ database, storage, tar }) {
       const match = "box_name=$1 AND version=$2 AND provider=$3 AND architecture=$4";
       const existing = (await client.query(`SELECT sha256 FROM variants WHERE ${match}`, identity)).rows[0];
       if (existing) {
-        if (expected !== existing.sha256) problem(409, "That variant already references different bytes.");
+        if (expected !== null && expected !== existing.sha256) problem(409, "That variant already references different bytes.");
         return { status: 200, value: sessionInfo({ id: null, status: "completed", sha256: existing.sha256 }) };
       }
-      if (release.status !== "draft") problem(409, "This release can no longer accept variants.");
+      if (release.status !== "draft" && !stockUpload) problem(409, "This release can no longer accept variants.");
       const current = (await client.query(`SELECT * FROM upload_sessions WHERE ${match}
-        AND status IN ('open','completing') AND last_activity >= now() - interval '${inactivity}' FOR UPDATE`, identity)).rows[0];
+        AND status IN ('open','completing') AND last_activity >= ${activeSince} FOR UPDATE`, identity)).rows[0];
       if (current) {
+        if (stockUpload || current.stock_upload) problem(409, "An upload for this variant is in progress. Try again after it completes or expires.");
         if (Number(current.bytes) !== bytes || current.expected_sha256 !== expected) problem(409, "An upload for a different archive is in progress.");
-        await client.query("UPDATE upload_sessions SET last_activity=now() WHERE id=$1", [current.id]);
+        await client.query("UPDATE upload_sessions SET last_activity=clock_timestamp() WHERE id=$1", [current.id]);
         return { status: 200, value: sessionInfo(current, await partList(client, current.id)) };
       }
       await client.query(`UPDATE upload_sessions SET status='abandoned' WHERE ${match}
-        AND status IN ('open','completing') AND last_activity < now() - interval '${inactivity}'`, identity);
+        AND status IN ('open','completing') AND last_activity < ${activeSince}`, identity);
       const id = randomUUID();
       const key = `staging/${id}.box`;
       await client.query(`INSERT INTO upload_sessions
-        (id, box_name, version, provider, architecture, staging_key, bytes, expected_sha256, checksum_origin, source_url, attestation)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
-      [id, ...identity, key, bytes, expected, checksumOrigin, sourceUrl, attestation]);
+        (id, box_name, version, provider, architecture, staging_key, bytes, expected_sha256, checksum_origin, source_url, attestation, stock_upload)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+      [id, ...identity, key, bytes, expected, checksumOrigin, sourceUrl, attestation, stockUpload]);
       return { status: 201, value: sessionInfo({ id, status: "open" }) };
     });
   }
 
   function ensureActive(session) {
-    if (session.status === "abandoned" || Date.now() - Date.parse(session.last_activity) >= 86400000) {
+    if (session.status === "abandoned" || !session.active) {
       problem(410, "This upload session has expired. Start a new upload.");
     }
   }
 
-  async function uploadPart(db, digest, id, number, request) {
-    if (request.headers["content-type"]?.split(";")[0] !== "application/octet-stream") problem(415, "Upload an archive part.");
-    const claim = await db.transaction(async client => {
+  function checkPart(session, number, length) {
+    ensureActive(session);
+    if (session.status !== "open") problem(409, "This upload is no longer accepting parts.");
+    const bytes = Math.min(partSize, Number(session.bytes) - (number - 1) * partSize);
+    if (number < 1 || bytes < 1 || length !== bytes) problem(400, "Part length does not match the upload session.");
+  }
+
+  async function storePart(db, digest, id, number, body) {
+    return db.transaction(async client => {
       const session = await getSession(client, id, digest, true);
-      ensureActive(session);
-      if (session.status !== "open") problem(409, "This upload is no longer accepting parts.");
-      const total = Number(session.bytes);
-      const bytes = Math.min(partSize, total - (number - 1) * partSize);
-      if (number < 1 || bytes < 1 || String(bytes) !== request.headers["content-length"]) problem(400, "Part length does not match the upload session.");
+      checkPart(session, number, body.length);
       if (!session.upload_id) {
         const [existing] = await storage.listMultipart(session.staging_key);
         session.upload_id = existing ?? await storage.createMultipart(session.staging_key);
-        await client.query("UPDATE upload_sessions SET upload_id=$2, last_activity=now() WHERE id=$1", [id, session.upload_id]);
       }
-      return bytes;
-    });
-    return db.transaction(async client => {
-      const session = await getSession(client, id, digest, true);
-      ensureActive(session);
-      if (session.status !== "open") problem(409, "This upload is no longer accepting parts.");
-      const etag = await storage.uploadPart(session.staging_key, session.upload_id, number, request, claim);
+      const etag = await storage.uploadPart(session.staging_key, session.upload_id, number, body, body.length);
       await client.query(`INSERT INTO upload_parts (session_id, part_number, etag, bytes) VALUES ($1,$2,$3,$4)
-        ON CONFLICT (session_id, part_number) DO UPDATE SET etag=EXCLUDED.etag, bytes=EXCLUDED.bytes`, [id, number, etag, claim]);
-      await client.query("UPDATE upload_sessions SET last_activity=now() WHERE id=$1", [id]);
-      return { partNumber: number, bytes: claim };
+        ON CONFLICT (session_id, part_number) DO UPDATE SET etag=EXCLUDED.etag, bytes=EXCLUDED.bytes`, [id, number, etag, body.length]);
+      await client.query("UPDATE upload_sessions SET upload_id=$2, last_activity=clock_timestamp() WHERE id=$1", [id, session.upload_id]);
+      return { partNumber: number, bytes: body.length };
     });
+  }
+
+  async function uploadPart(db, digest, id, number, request, allowArchive) {
+    if (request.headers["content-type"]?.split(";")[0] !== "application/octet-stream") problem(415, "Upload an archive part.");
+    const length = Number(request.headers["content-length"]);
+    checkPart(await getSession(db, id, digest), number, length);
+    const releaseSlot = reserveUpload();
+    try {
+      allowArchive();
+      // The client can take minutes to send a part. Hold no database
+      // connection or session lock while receiving its bytes.
+      const body = Buffer.allocUnsafe(length);
+      let received = 0;
+      for await (const chunk of request) {
+        if (received + chunk.length > length) problem(400, "Part length does not match the upload session.");
+        received += chunk.copy(body, received);
+      }
+      if (received !== length) problem(400, "Part length does not match the upload session.");
+      return await storePart(db, digest, id, number, body);
+    } finally {
+      releaseSlot();
+    }
   }
 
   async function complete(db, digest, id) {
@@ -198,7 +229,7 @@ export function publishing({ database, storage, tar }) {
       ensureActive(session);
       const parts = await partList(client, id);
       if (parts.length !== Math.ceil(Number(session.bytes) / partSize)) problem(409, "Upload all parts before completing.");
-      await client.query("UPDATE upload_sessions SET status='completing', last_activity=now() WHERE id=$1", [id]);
+      await client.query("UPDATE upload_sessions SET status='completing', last_activity=clock_timestamp() WHERE id=$1", [id]);
     });
     try {
       return await db.transaction(async client => {
@@ -206,7 +237,7 @@ export function publishing({ database, storage, tar }) {
         const session = await getSession(client, id, digest, true);
         if (session.status === "completed") return sessionInfo(session);
         ensureActive(session);
-        if (release.status !== "draft") problem(409, "This release can no longer accept variants.");
+        if (release.status !== "draft" && !session.stock_upload) problem(409, "This release can no longer accept variants.");
         const parts = await partList(client, id);
         if (!await storage.stat(session.staging_key)) {
           await storage.finishMultipart(session.staging_key, session.upload_id, parts);
@@ -221,10 +252,11 @@ export function publishing({ database, storage, tar }) {
         const stored = await storage.stat(target);
         if (!stored || stored.bytes !== verified.bytes) problem(503, "The verified archive is not yet readable.");
         await client.query("INSERT INTO artifacts (sha256,bytes) VALUES ($1,$2) ON CONFLICT DO NOTHING", [verified.sha256, verified.bytes]);
-        await client.query(`INSERT INTO variants (box_name,version,provider,architecture,sha256,checksum_origin,source_url,attestation)
-          VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, [session.box_name, session.version, session.provider, session.architecture,
-          verified.sha256, session.checksum_origin, session.source_url, session.attestation]);
-        await client.query("UPDATE upload_sessions SET status='completed', sha256=$2, last_activity=now() WHERE id=$1", [id, verified.sha256]);
+        await client.query(`INSERT INTO variants
+          (box_name,version,provider,architecture,sha256,checksum_origin,source_url,attestation,pending_publication)
+          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`, [session.box_name, session.version, session.provider, session.architecture,
+          verified.sha256, session.checksum_origin, session.source_url, session.attestation, release.status === "published"]);
+        await client.query("UPDATE upload_sessions SET status='completed', sha256=$2, last_activity=clock_timestamp() WHERE id=$1", [id, verified.sha256]);
         return sessionInfo({ ...session, status: "completed", sha256: verified.sha256 });
       });
     } catch (error) {
@@ -235,12 +267,59 @@ export function publishing({ database, storage, tar }) {
     }
   }
 
+  async function writeSnapshot(client, candidate) {
+    const { name } = candidate;
+    const key = metadataKey(name);
+    for (let attempt = 0; ; attempt++) {
+      const previous = await storage.readJson(key, { withEtag: true });
+      if (previous && !previous.etag) problem(503, "The object store did not supply a metadata version.");
+      const versions = new Map(previous?.value.versions.map(item => [item.version, item]));
+      candidate.versions.forEach(item => versions.set(item.version, item));
+      const snapshot = { ...candidate, versions: [...versions.values()].sort((a, b) =>
+        b.releasedAt.localeCompare(a.releasedAt) || b.version.localeCompare(a.version, "en", { numeric: true })) };
+      try {
+        await storage.writeJson(key, snapshot, { etag: previous?.etag ?? null });
+        break;
+      } catch (error) {
+        if (![409, 412].includes(error.$metadata?.httpStatusCode) || attempt >= 3) throw error;
+      }
+    }
+    await client.query("UPDATE boxes SET metadata_dirty=false WHERE name=$1", [name]);
+    await client.query("UPDATE publication_state SET revision=revision+1 WHERE id=1");
+  }
+
+  async function refreshMetadata(db, name) {
+    await db.transaction(async client => {
+      await client.query("SELECT revision FROM publication_state WHERE id=1 FOR UPDATE");
+      const { rows: [box] } = await client.query("SELECT metadata_dirty FROM boxes WHERE name=$1 FOR UPDATE", [name]);
+      if (!box?.metadata_dirty) return;
+      const candidate = await db.getBox(name, { client });
+      if (candidate) await writeSnapshot(client, candidate);
+      else await client.query("UPDATE boxes SET metadata_dirty=false WHERE name=$1", [name]);
+    });
+  }
+
+  async function editMetadata(db, name, edit) {
+    const result = await db.transaction(async client => {
+      const box = await client.query("SELECT 1 FROM boxes WHERE name=$1 FOR UPDATE", [name]);
+      if (!box.rowCount) problem(404, "Box not found.");
+      const { value, refresh } = await edit(client);
+      if (refresh) await client.query("UPDATE boxes SET metadata_dirty=true WHERE name=$1", [name]);
+      return { value, refresh };
+    });
+    if (result.refresh) await refreshMetadata(db, name);
+    return result.value;
+  }
+
   async function publish(db, name, version) {
     return db.transaction(async client => {
       await client.query("SELECT revision FROM publication_state WHERE id=1 FOR UPDATE");
+      await client.query("SELECT 1 FROM boxes WHERE name=$1 FOR UPDATE", [name]);
       const release = await releaseRow(client, name, version);
-      if (release.status === "published") return versionState(release);
-      if (release.status !== "publishing") problem(409, "This release has no publication request.");
+      if (release.status === "published") {
+        const pending = await client.query("SELECT 1 FROM variants WHERE box_name=$1 AND version=$2 AND pending_publication LIMIT 1", [name, version]);
+        if (!pending.rowCount) return versionState(release);
+      } else if (release.status !== "publishing") problem(409, "This release has no publication request.");
       const candidate = await db.getBox(name, { client, includingPublishing: version });
       const pending = candidate?.versions.find(item => item.version === version);
       if (!pending?.artifacts.length) problem(409, "Upload and verify at least one variant before publishing.");
@@ -249,28 +328,14 @@ export function publishing({ database, storage, tar }) {
         if (!stored || stored.bytes !== artifact.bytes) problem(503, "A verified archive is not yet downloadable.");
         await storage.writeJson(publishedArtifactKey(artifact.sha256), { bytes: artifact.bytes });
       }
-      const key = metadataKey(name);
-      for (let attempt = 0; ; attempt++) {
-        const previous = await storage.readJson(key, { withEtag: true });
-        if (previous && !previous.etag) problem(503, "The object store did not supply a metadata version.");
-        const versions = new Map(previous?.value.versions.map(item => [item.version, item]));
-        candidate.versions.forEach(item => versions.set(item.version, item));
-        const snapshot = { ...candidate, versions: [...versions.values()].sort((a, b) =>
-          b.releasedAt.localeCompare(a.releasedAt) || b.version.localeCompare(a.version, "en", { numeric: true })) };
-        try {
-          await storage.writeJson(key, snapshot, { etag: previous?.etag ?? null });
-          break;
-        } catch (error) {
-          if (![409, 412].includes(error.$metadata?.httpStatusCode) || attempt >= 3) throw error;
-        }
-      }
+      await writeSnapshot(client, candidate);
+      await client.query("UPDATE variants SET pending_publication=false WHERE box_name=$1 AND version=$2 AND pending_publication", [name, version]);
       await client.query("UPDATE releases SET status='published' WHERE box_name=$1 AND version=$2", [name, version]);
-      await client.query("UPDATE publication_state SET revision=revision+1 WHERE id=1");
       return versionState({ ...release, status: "published", artifacts: pending.artifacts });
     });
   }
 
-  async function requestRelease(db, digest, name, version) {
+  async function requestRelease(db, digest, name, version, { allowStockUploads = false } = {}) {
     await db.transaction(async client => {
       await authorised(client, namespaceOf(name), digest);
       const release = await releaseRow(client, name, version);
@@ -278,8 +343,11 @@ export function publishing({ database, storage, tar }) {
       const identity = [name, version];
       const result = await client.query("SELECT 1 FROM variants WHERE box_name=$1 AND version=$2 LIMIT 1", identity);
       if (!result.rowCount) problem(409, "Upload and verify at least one variant before publishing.");
+      // Verified variants can go live while other stock uploads are still streaming.
+      // Those uploads append their variants after verification under the same release lock.
       const active = await client.query(`SELECT 1 FROM upload_sessions WHERE box_name=$1 AND version=$2
-        AND status IN ('open','completing') AND last_activity >= now() - interval '${inactivity}' LIMIT 1`, identity);
+        AND status IN ('open','completing') AND last_activity >= ${activeSince}
+        AND (NOT $3::boolean OR NOT stock_upload) LIMIT 1`, [...identity, allowStockUploads]);
       if (active.rowCount) problem(409, "Complete active uploads before publishing.");
       await client.query("UPDATE releases SET status='publishing', released_at=now() WHERE box_name=$1 AND version=$2", identity);
     });
@@ -288,14 +356,21 @@ export function publishing({ database, storage, tar }) {
 
   async function maintenance() {
     const db = await database();
-    const pending = await db.query("SELECT box_name,version FROM releases WHERE status='publishing' ORDER BY released_at LIMIT 10");
+    await db.query("DELETE FROM vagrant_upload_grants WHERE expires_at <= now()");
+    const pending = await db.query(`SELECT r.box_name,r.version FROM releases r WHERE status='publishing'
+      OR (status='published' AND EXISTS (SELECT 1 FROM variants v WHERE v.box_name=r.box_name AND v.version=r.version
+        AND v.pending_publication)) ORDER BY released_at LIMIT 10`);
     for (const { box_name: name, version } of pending.rows) {
       try { await publish(db, name, version); } catch (error) { console.error("Publication retry failed:", error.message); }
+    }
+    const dirty = await db.query("SELECT name FROM boxes WHERE metadata_dirty ORDER BY name LIMIT 10");
+    for (const { name } of dirty.rows) {
+      try { await refreshMetadata(db, name); } catch (error) { console.error("Metadata refresh failed:", error.message); }
     }
     for (let count = 0; count < 20; count++) {
       const found = await db.transaction(async client => {
         const { rows } = await client.query(`SELECT * FROM upload_sessions WHERE cleaned_at IS NULL
-          AND (status IN ('completed','abandoned') OR last_activity < now() - interval '${inactivity}')
+          AND (status IN ('completed','abandoned') OR last_activity < ${activeSince})
           ORDER BY last_activity LIMIT 1 FOR UPDATE SKIP LOCKED`);
         const stale = rows[0];
         if (!stale) return false;
@@ -311,7 +386,41 @@ export function publishing({ database, storage, tar }) {
     }
   }
 
-  async function route(request, url, readJson) {
+  async function createBox(db, digest, { name, description }, { reuseExisting = false } = {}) {
+    const namespace = namespaceOf(name);
+    if (typeof description !== "string" || !description.trim() || description.length > 250) problem(400, "Enter a description of up to 250 characters.");
+    return db.transaction(async client => {
+      await authorised(client, namespace, digest);
+      const result = await client.query(`INSERT INTO boxes (name,namespace,description) VALUES ($1,$2,$3)
+        ON CONFLICT DO NOTHING RETURNING name,description,created_at`, [name, namespace, description.trim()]);
+      const [row] = reuseExisting && !result.rowCount
+        ? (await client.query("SELECT name,description,created_at FROM boxes WHERE name=$1", [name])).rows
+        : result.rows;
+      if (!row) problem(409, "That box already exists.");
+      return { status: result.rowCount ? 201 : 200,
+        value: { name: row.name, description: row.description, createdAt: row.created_at, versions: [] } };
+    });
+  }
+
+  async function createVersion(db, digest, name, { version, notes = "" }, { reuseExisting = false } = {}) {
+    const namespace = namespaceOf(name);
+    if (typeof version !== "string" || !versionPattern.test(version)) problem(400, "Use a three-component numeric Vagrant version.");
+    if (typeof notes !== "string" || notes.length > 2000) problem(400, "Release notes must be at most 2,000 characters.");
+    return db.transaction(async client => {
+      await authorised(client, namespace, digest);
+      const existing = await client.query("SELECT 1 FROM boxes WHERE name=$1", [name]);
+      if (!existing.rowCount) problem(404, "Box not found.");
+      const { rows } = await client.query(`INSERT INTO releases (box_name,version,notes) VALUES ($1,$2,$3)
+        ON CONFLICT DO NOTHING RETURNING *`, [name, version, notes.trim()]);
+      const [row] = reuseExisting && !rows.length
+        ? (await client.query("SELECT * FROM releases WHERE box_name=$1 AND version=$2", [name, version])).rows
+        : rows;
+      if (!row) problem(409, "That version already exists.");
+      return { status: rows.length ? 201 : 200, value: versionState(row) };
+    });
+  }
+
+  async function route(request, url, readJson, allowArchive) {
     const digest = bearerDigest(request);
     const db = await database();
     const { pathname, searchParams } = url;
@@ -320,33 +429,10 @@ export function publishing({ database, storage, tar }) {
     const method = request.method;
     if (pathname === "/api/publish/boxes") {
       if (method === "GET") return { status: 200, value: await list(db, digest) };
-      if (method === "POST") {
-        const { name, description } = await readJson(request);
-        const namespace = namespaceOf(name);
-        if (typeof description !== "string" || !description.trim() || description.length > 250) problem(400, "Enter a description of up to 250 characters.");
-        return db.transaction(async client => {
-          await authorised(client, namespace, digest);
-          const result = await client.query("INSERT INTO boxes (name,namespace,description) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING RETURNING name",
-            [name, namespace, description.trim()]);
-          if (!result.rowCount) problem(409, "That box already exists.");
-          return { status: 201, value: { name, description: description.trim(), versions: [] } };
-        });
-      }
+      if (method === "POST") return createBox(db, digest, await readJson(request));
     }
     if (pathname === "/api/publish/versions" && method === "POST") {
-      const namespace = namespaceOf(name);
-      const { version: newVersion, notes = "" } = await readJson(request);
-      if (typeof newVersion !== "string" || !versionPattern.test(newVersion)) problem(400, "Use a three-component numeric Vagrant version.");
-      if (typeof notes !== "string" || notes.length > 2000) problem(400, "Release notes must be at most 2,000 characters.");
-      return db.transaction(async client => {
-        await authorised(client, namespace, digest);
-        const existing = await client.query("SELECT 1 FROM boxes WHERE name=$1", [name]);
-        if (!existing.rowCount) problem(404, "Box not found.");
-        const { rows } = await client.query(`INSERT INTO releases (box_name,version,notes) VALUES ($1,$2,$3)
-          ON CONFLICT DO NOTHING RETURNING *`, [name, newVersion, notes.trim()]);
-        if (!rows[0]) problem(409, "That version already exists.");
-        return { status: 201, value: versionState(rows[0]) };
-      });
+      return createVersion(db, digest, name, await readJson(request));
     }
     if (pathname === "/api/publish/release" && method === "POST") {
       return { status: 200, value: await requestRelease(db, digest, name, version) };
@@ -358,7 +444,7 @@ export function publishing({ database, storage, tar }) {
     if (match) {
       const [, id, completion, part] = match;
       if (completion && method === "POST") return { status: 200, value: await complete(db, digest, id) };
-      if (part && method === "PUT") return { status: 200, value: await uploadPart(db, digest, id, Number(part), request) };
+      if (part && method === "PUT") return { status: 200, value: await uploadPart(db, digest, id, Number(part), request, allowArchive) };
       if (!completion && !part && method === "GET") {
         const session = await getSession(db, id, digest);
         if (session.status !== "completed") ensureActive(session);
@@ -367,5 +453,59 @@ export function publishing({ database, storage, tar }) {
     }
     problem(404, "Publishing route not found.");
   }
-  return { route, maintenance };
+  async function uploadStockArchive(db, grant, request, allowArchive) {
+    const { token_sha256: digest, box_name: name, version, provider, architecture, expected_sha256: sha256 } = grant;
+    const bytes = Number(request.headers["content-length"]);
+    // Even on a retry, verify the bytes Vagrant sends rather than trusting its declared checksum.
+    const { value: { id, sha256: existingChecksum } } = await startUpload(db, digest, name, version, { provider, architecture, bytes, sha256 }, true);
+    try {
+      allowArchive();
+      if (id === null) {
+        const verified = await inspectArchive(request, provider, architecture, tar);
+        if (verified.bytes !== bytes) problem(422, "Box size does not match.");
+        if (verified.sha256 !== existingChecksum) problem(409, "That variant already references different bytes.");
+      } else {
+        let buffer = Buffer.allocUnsafe(Math.min(bytes, partSize));
+        let offset = 0;
+        let number = 1;
+        let received = 0;
+        let heartbeat = performance.now();
+        for await (const chunk of request) {
+          // Slow connections can take longer than a lease to fill a storage part.
+          if (performance.now() - heartbeat >= stockHeartbeatMs) {
+            const renewed = await db.query(`UPDATE upload_sessions SET last_activity=clock_timestamp()
+              WHERE id=$1 AND status='open' AND last_activity >= ${activeSince}`, [id]);
+            if (!renewed.rowCount) problem(410, "This upload session has expired. Start a new upload.");
+            heartbeat = performance.now();
+          }
+          received += chunk.length;
+          if (received > bytes) problem(400, "Upload exceeds the declared length.");
+          let cursor = 0;
+          while (cursor < chunk.length) {
+            const copied = chunk.copy(buffer, offset, cursor, cursor + buffer.length - offset);
+            cursor += copied;
+            offset += copied;
+            if (offset !== buffer.length) continue;
+            await storePart(db, digest, id, number++, buffer);
+            heartbeat = performance.now();
+            offset = 0;
+            const remaining = bytes - (number - 1) * partSize;
+            if (remaining > 0) buffer = Buffer.allocUnsafe(Math.min(partSize, remaining));
+          }
+        }
+        if (received !== bytes) problem(400, "Upload ended before the declared length.");
+        await complete(db, digest, id);
+      }
+    } catch (error) {
+      if (id !== null) await db.query("UPDATE upload_sessions SET status='abandoned' WHERE id=$1 AND status IN ('open','completing')", [id]);
+      throw error;
+    }
+    const { rows: [release] } = await db.query("SELECT status FROM releases WHERE box_name=$1 AND version=$2", [name, version]);
+    if (release && release.status !== "draft") await publish(db, name, version);
+  }
+
+  const stockRoute = vagrantPublishing({
+    database, authorised, bearerDigest, list, createBox, createVersion, requestRelease, editMetadata, releaseRow, reserveUpload, uploadStockArchive,
+  });
+  return { route, stockRoute, maintenance };
 }

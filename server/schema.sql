@@ -104,3 +104,36 @@ INSERT INTO publication_state(id) VALUES (1) ON CONFLICT DO NOTHING;
 
 ALTER TABLE variants ADD COLUMN IF NOT EXISTS attestation jsonb;
 ALTER TABLE upload_sessions ADD COLUMN IF NOT EXISTS attestation jsonb;
+
+ALTER TABLE variants ADD COLUMN IF NOT EXISTS pending_publication boolean NOT NULL DEFAULT false;
+ALTER TABLE upload_sessions ADD COLUMN IF NOT EXISTS stock_upload boolean NOT NULL DEFAULT false;
+
+CREATE TABLE IF NOT EXISTS vagrant_providers (
+  box_name text NOT NULL,
+  version text NOT NULL,
+  provider text NOT NULL,
+  architecture text NOT NULL,
+  expected_sha256 text CHECK (expected_sha256 ~ '^[0-9a-f]{64}$'),
+  default_architecture boolean,
+  PRIMARY KEY (box_name, version, provider, architecture),
+  FOREIGN KEY (box_name, version) REFERENCES releases(box_name, version) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS vagrant_upload_grants (
+  digest text PRIMARY KEY,
+  token_sha256 text NOT NULL,
+  box_name text NOT NULL,
+  version text NOT NULL,
+  provider text NOT NULL,
+  architecture text NOT NULL,
+  expected_sha256 text,
+  expires_at timestamptz NOT NULL,
+  FOREIGN KEY (box_name, version) REFERENCES releases(box_name, version) ON DELETE CASCADE
+);
+
+ALTER TABLE boxes ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT now();
+ALTER TABLE releases ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT now();
+ALTER TABLE vagrant_providers ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT now();
+ALTER TABLE variants ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT now();
+
+ALTER TABLE boxes ADD COLUMN IF NOT EXISTS metadata_dirty boolean NOT NULL DEFAULT false;
