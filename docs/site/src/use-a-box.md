@@ -1,0 +1,46 @@
+---
+layout: cinc
+title: Use a box
+permalink: /use-a-box/
+section: use-a-box
+---
+
+Open a box in the catalogue, select the version, provider and architecture,
+and copy the command for that variant. For reproducible runs, keep the box
+version and variant explicit in your project.
+
+## Vagrant
+
+For a named install from an independent registry, set `VAGRANT_SERVER_URL` to
+its base URL. This example assumes you published `local/ubuntu-24.04` yourself.
+
+```sh
+export VAGRANT_SERVER_URL=http://127.0.0.1:4174
+vagrant box add local/ubuntu-24.04 --box-version 1.0.0 --provider virtualbox --architecture arm64
+```
+
+A box page also provides the explicit metadata URL,
+`/metadata/<namespace>/<box>.json`. An existing Vagrant installation can
+retain the metadata URL used to install a box. Re-add it with the new metadata
+URL when moving registries, then check `vagrant box outdated` in the project.
+
+## Test Kitchen
+
+Use the configuration from the box's **Test Kitchen** panel with
+`kitchen-vagrant`. For the same local example:
+
+```yaml
+driver:
+  name: vagrant
+  box: local/ubuntu-24.04
+  box_url: http://127.0.0.1:4174/metadata/local/ubuntu-24.04.json
+  box_version: "1.0.0"
+  provider: virtualbox
+  box_arch: arm64
+```
+
+For native Parallels or VirtualBox drivers, check the driver version and
+catalogue capabilities first. Where supported, Test Kitchen can consume a
+trusted local manifest with a remote archive URL, exact version, provider,
+architecture, byte count and SHA-256.
+[Test Kitchen manifest documentation](https://kitchen.ci/docs/commands/box/)

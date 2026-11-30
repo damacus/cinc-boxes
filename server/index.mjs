@@ -105,11 +105,17 @@ async function artifactResponse(storage, request, response, checksum) {
   await pipeline(object.body, response);
 }
 
-async function staticResponse(client, request, response, pathname) {
-  const path = pathname === "/" || pathname === "/publish" || pathname.startsWith("/boxes/")
-    ? join(client, "index.html") : resolve(client, `.${pathname}`);
+async function staticResponse(client, request, response, { pathname, search }) {
+  const appRoute = pathname === "/" || pathname === "/publish" || pathname.startsWith("/boxes/");
+  const docsRoute = pathname === "/docs" || pathname.startsWith("/docs/");
+  const docsPage = docsRoute && pathname.endsWith("/");
+  const path = appRoute ? join(client, "index.html") : resolve(client, `.${pathname}${docsPage ? "index.html" : ""}`);
   if (!path.startsWith(`${client}/`)) problem(404, "File not found.");
   const file = await stat(path);
+  if (docsRoute && !docsPage && file.isDirectory() && (await stat(join(path, "index.html"))).isFile()) {
+    response.writeHead(308, { Location: `${pathname}/${search}` }).end();
+    return;
+  }
   if (!file.isFile()) problem(404, "File not found.");
   response.writeHead(200, { "Content-Type": types[extname(path)] || uploadContentType, "Content-Length": file.size });
   if (request.method === "HEAD") response.end();
@@ -170,7 +176,7 @@ export function createRegistry(env = process.env) {
     const artifact = /^\/artifacts\/([a-f0-9]{64})\.box$/.exec(pathname);
     if (artifact) return artifactResponse(storage, request, response, artifact[1]);
     if (pathname.startsWith("/api/")) problem(404, "API route not found.");
-    return staticResponse(client, request, response, pathname);
+    return staticResponse(client, request, response, url);
   }
 
   const server = createServer((request, response) => {

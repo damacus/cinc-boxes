@@ -1,0 +1,54 @@
+app-template:
+  fullnameOverride: cinc-boxes
+  defaultPodOptions:
+    automountServiceAccountToken: false
+    nodeSelector:
+      kubernetes.io/arch: arm64
+    securityContext:
+      runAsNonRoot: true
+      runAsUser: 1000
+      runAsGroup: 1000
+      fsGroup: 1000
+      seccompProfile:
+        type: RuntimeDefault
+  controllers:
+    app:
+      type: deployment
+      replicas: 1
+      containers:
+        app:
+          image:
+            repository: ghcr.io/damacus/cinc-boxes
+            tag: sha-38f32293f2c4804c90e493b661b2e0edf78175a2@sha256:e4f57368c543e196c160adc5719e05eed239b56920b6fe829f7fe68eebaf2d86
+          envFrom:
+            - secretRef:
+                name: cinc-boxes-runtime
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+          probes:
+            liveness: &health
+              enabled: true
+              custom: true
+              spec:
+                httpGet:
+                  path: /health
+                  port: 4174
+            readiness: *health
+  service:
+    app:
+      controller: app
+      ports:
+        http:
+          port: 4174
+  persistence:
+    tmp:
+      type: emptyDir
+      globalMounts:
+        - path: /tmp

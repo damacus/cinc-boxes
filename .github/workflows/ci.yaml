@@ -25,3 +25,37 @@ jobs:
       - run: npm run check
       - run: npm run build
       - run: npm test
+      - run: docker compose config --quiet
+      - name: Start the assembled registry
+        run: docker compose up --build --wait --wait-timeout 180
+      - name: Smoke-test catalogue and bundled documentation
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from "node:assert/strict";
+
+          const origin = "http://127.0.0.1:4174";
+          const catalogue = await fetch(origin + "/api/catalogue");
+          assert.equal(catalogue.status, 200);
+          await catalogue.json();
+
+          for (const path of ["/docs", "/docs/quickstart"]) {
+            for (const method of ["GET", "HEAD"]) {
+              const redirect = await fetch(origin + path + "?source=ci", { method, redirect: "manual" });
+              assert.equal(redirect.status, 308);
+              assert.equal(redirect.headers.get("location"), path + "/?source=ci");
+            }
+            const page = await fetch(origin + path + "/");
+            assert.equal(page.status, 200);
+            assert.match(page.headers.get("content-type"), /^text\/html/);
+            assert.match(await page.text(), /Cinc Boxes/);
+          }
+
+          const asset = await fetch(origin + "/docs/assets/cinc/theme.css", { redirect: "manual" });
+          assert.equal(asset.status, 200);
+          assert.match(asset.headers.get("content-type"), /^text\/css/);
+          assert.equal((await fetch(origin + "/docs/missing", { redirect: "manual" })).status, 404);
+          NODE
+      - if: failure()
+        run: docker compose logs --no-color
+      - if: always()
+        run: docker compose down --volumes

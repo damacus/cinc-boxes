@@ -50,7 +50,7 @@ export function App() {
       <a className="wordmark" href="https://cinc.sh/"><img src="/cinc.png" alt="" /><span>Cinc</span></a>
       <a className="site-title" href={home}>Cinc Boxes</a>
       <nav aria-label="Main navigation">
-        <a href="https://cinc.sh/docs/test-kitchen/">Docs</a>
+        <a href={import.meta.env.VITE_BOX_DOCS_URL || "https://cinc.sh/docs/test-kitchen/"}>Docs</a>
         <a href="/publish" aria-current={path === "/publish" ? "page" : undefined}>Publish</a>
       </nav>
     </header>
