@@ -1,0 +1,52 @@
+{% assign theme = site.data.cinc_theme %}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ resource.data.title | escape }} · {{ site.title | escape }}</title>
+  <meta name="description" content="{{ resource.data.description | default: site.description | escape }}">
+  <link rel="stylesheet" href="{{ '/assets/cinc/theme.css' | relative_url }}">
+  <link rel="icon" href="{{ '/assets/cinc/mark.png' | relative_url }}">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="header">
+    <div class="topbar">
+      <a class="brand" href="{{ '/' | relative_url }}">
+        <img src="{{ '/assets/cinc/mark.png' | relative_url }}" width="27" height="27" alt="">
+        {{ site.title | escape }}
+      </a>
+      <nav aria-label="Primary">
+        {% for item in theme.primary %}
+          <a href="{{ item.url | relative_url }}">{{ item.label | escape }}</a>
+        {% endfor %}
+        {% if theme.source_url %}<a href="{{ theme.source_url | escape }}">Source</a>{% endif %}
+      </nav>
+    </div>
+  </header>
+  {% if resource.data.home %}
+  <main id="main" class="home">{{ content }}</main>
+  {% else %}
+  <div class="docs{% unless theme.sidebar %} standalone{% endunless %}">
+    {% if theme.sidebar %}
+    <nav class="sidebar" aria-label="Documentation">
+      {% for item in theme.sidebar %}
+        <a href="{{ item.url | relative_url }}"{% if resource.data.section == item.section %} aria-current="page"{% endif %}>{{ item.label | escape }}</a>
+      {% endfor %}
+    </nav>
+    {% endif %}
+    <main id="main" class="article">
+      <h1>{{ resource.data.title | escape }}</h1>
+      {{ content }}
+    </main>
+  </div>
+  {% endif %}
+  <footer class="footer">
+    <div>
+      <a href="https://cinc.sh/">Cinc Project</a>
+      {% if theme.source_url %}<a href="{{ theme.source_url | escape }}">Source code</a>{% endif %}
+    </div>
+  </footer>
+</body>
+</html>

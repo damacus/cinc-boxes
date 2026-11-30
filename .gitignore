@@ -1,3 +1,9 @@
 node_modules/
 dist/
 data/
+/deploy/chart/charts/
+/docs/site/.bridgetown-cache/
+/docs/site/.bundle/
+/docs/site/.cache/
+/docs/site/output/
+/.playwright-cli/

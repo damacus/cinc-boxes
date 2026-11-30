@@ -1,0 +1,22 @@
+source_url: https://github.com/damacus/cinc-boxes
+primary:
+  - label: Quickstart
+    url: /quickstart/
+  - label: Deployment
+    url: /deploy/
+sidebar:
+  - label: Quickstart
+    url: /quickstart/
+    section: quickstart
+  - label: Use a box
+    url: /use-a-box/
+    section: use-a-box
+  - label: Publish a box
+    url: /publish/
+    section: publish
+  - label: Deploy the registry
+    url: /deploy/
+    section: deploy
+  - label: Architecture
+    url: /architecture/
+    section: architecture

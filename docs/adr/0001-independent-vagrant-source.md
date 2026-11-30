@@ -6,7 +6,7 @@ A release is Published once Vagrant can discover and download it. While publicat
 
 Preserve the original namespace and name when importing a historical release. Only verified maintainers of that namespace may publish new releases under it. Start the import inventory with the Bento boxes already downloaded to the NFS share.
 
-Record the exact upstream name, version, provider and architecture before making an imported variant public. Compute SHA-256 from the local archive and compare it with the upstream checksum where available. Hold back variants with uncertain identity or a checksum mismatch while verified releases proceed.
+Record the exact upstream name, version, provider and architecture before making an imported variant public. Compute SHA-256 from the local archive and compare it with the upstream checksum where available. For historical seeding, if any planned variant is held for uncertain identity or failed verification, keep its release in draft and continue with verified releases. [ADR 0013](0013-support-the-stock-vagrant-publisher.md) defines how a maintainer can extend a published release.
 
 If reliable records establish a variant's identity and upstream did not publish a checksum, the variant can still be published. Serve the locally computed SHA-256 in Vagrant metadata and record that the checksum was computed locally.
 

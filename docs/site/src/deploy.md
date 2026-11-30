@@ -1,0 +1,79 @@
+---
+layout: cinc
+template_engine: liquid
+title: Deploy Cinc Boxes
+permalink: /deploy/
+section: deploy
+---
+
+## Local Docker Compose
+
+From the repository root, run `docker compose up`. This starts the registry,
+PostgreSQL and RustFS, and creates the private object-store bucket. Open
+[the local registry](http://127.0.0.1:4174) or its
+[documentation](http://127.0.0.1:4174/docs/). Database and storage ports stay on
+the Compose network. The sample credentials are for local development.
+[Local quickstart]({{ '/quickstart/' | relative_url }})
+
+## Kubernetes with Helm
+
+The chart wraps [bjw-s app-template](https://bjw-s-labs.github.io/helm-charts/docs/app-template/)
+5.3.0, the chart used by the Ironstone deployment. It runs the registry and
+ClusterIP service. Provision PostgreSQL and a private S3-compatible bucket
+first. Kubernetes 1.28 or later is required.
+
+Create a Secret named `cinc-boxes-runtime` in the release namespace using
+your usual secrets manager. Use the following keys:
+
+| Key | Value |
+| --- | --- |
+| `DATABASE_URL` | PostgreSQL connection URI. |
+| `BOX_S3_ENDPOINT`, `BOX_S3_BUCKET` | Private S3-compatible endpoint and bucket. |
+| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | Credentials scoped to the bucket or prefix. |
+| `BOX_PUBLIC_ORIGIN` | Public HTTPS origin used to build metadata and download URLs. |
+| `BOX_NAMESPACE_MAINTAINERS` | JSON mapping namespaces to SHA-256 digests of verified maintainers' high-entropy tokens. Required for initial publishing access. |
+| `BOX_S3_PREFIX`, `BOX_S3_REGION` | Optional object prefix and S3 region. |
+
+Install from the checkout:
+
+```sh
+helm dependency build deploy/chart
+helm upgrade --install cinc-boxes deploy/chart --namespace cinc-boxes --create-namespace
+kubectl -n cinc-boxes port-forward svc/cinc-boxes 4174:4174
+```
+
+The published default image is ARM64. Override
+`app-template.controllers.app.containers.app.image.tag` with a published tag
+or digest from a build that includes the documentation to serve it at
+`/docs/`. For another architecture, provide an image for that platform and
+override `app-template.defaultPodOptions.nodeSelector` as well. Configure
+your ingress or Gateway API route separately and set `BOX_PUBLIC_ORIGIN`
+to match its HTTPS address.
+
+### Migrate from the original manifests
+
+If you installed from the former `deploy/ha.yaml`, plan a maintenance
+window before installing the chart into the same namespace. App-template
+uses a different Deployment selector. Kubernetes makes that selector
+immutable, so Helm ownership annotations alone cannot migrate the Deployment.
+
+Keep the old application manifests available for rollback. Prepare the
+runtime Secret and chart values against the existing database and bucket.
+Remove the legacy application Deployment, Service and PodDisruptionBudget
+named `cinc-boxes` from the release namespace, then install the chart with
+`--wait`. Keep the PostgreSQL cluster, bucket and other persistent resources
+in place. If the chart fails to start, uninstall the Helm release and
+restore the previous application manifests.
+
+For high availability, run multiple registry replicas and provide resilient
+PostgreSQL and object storage. Use `deploy/postgres.yaml` as a CloudNativePG
+example if you manage your own database. Back up the catalogue and objects
+together, and test restoring them together. Set an S3 lifecycle rule for
+abandoned multipart uploads with `scripts/configure-bucket.mjs` or your
+object-store tooling.
+
+## Build the documentation
+
+From `docs/site`, run `bundle install` and
+`bundle exec bridgetown build`. Serve `docs/site/output/` from a static web host.
+To preview locally, run `bundle exec ruby -run -e httpd output -b 127.0.0.1 -p 4000`.
