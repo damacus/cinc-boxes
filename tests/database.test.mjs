@@ -5,6 +5,20 @@ import { openDatabase } from "../server/database.mjs";
 
 const connectionString = process.env.BOX_TEST_DATABASE_URL;
 
+test("a new replica opens an up-to-date schema while another replica is writing", { skip: !connectionString }, async () => {
+  const writer = await openDatabase(connectionString);
+  const newcomer = await openDatabase(connectionString);
+  try {
+    await writer.transaction(async client => {
+      await client.query("UPDATE upload_sessions SET last_activity = last_activity WHERE false");
+      const result = await newcomer.query("SELECT 1 AS ready");
+      assert.equal(result.rows[0].ready, 1);
+    });
+  } finally {
+    await Promise.all([writer.close(), newcomer.close()]);
+  }
+});
+
 test("catalogue paginates published boxes and matches both facets on one variant", { skip: !connectionString }, async () => {
   const db = await openDatabase(connectionString);
   const namespace = `catalogue-${randomUUID()}`;
