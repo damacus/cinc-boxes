@@ -1,5 +1,4 @@
 import { createHash, randomUUID } from "node:crypto";
-import { Readable } from "node:stream";
 import { vagrantPublishing } from "./vagrant-publishing.mjs";
 import { architectures, providers } from "../src/catalog.js";
 import { inspectArchive, problem } from "./archives.mjs";
@@ -9,6 +8,7 @@ const versionPattern = /^\d{1,9}\.\d{1,9}\.\d{1,9}$/;
 const checksumPattern = /^[a-f0-9]{64}$/;
 const uploadLimit = 32 * 1024 ** 3;
 const partSize = 8 * 1024 ** 2;
+const maxStreamingUploads = 8;
 const stockHeartbeatMs = 15_000;
 const activeSince = "statement_timestamp() - CASE WHEN stock_upload THEN interval '90 seconds' ELSE interval '24 hours' END";
 const uuid = /^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/;
@@ -67,7 +67,15 @@ function versionState(row) {
 }
 
 export function publishing({ database, storage, tar }) {
-  async function list(db, digest) {
+  let streamingUploads = 0;
+
+  function reserveUpload() {
+    if (streamingUploads >= maxStreamingUploads) problem(503, "Too many uploads in progress. Try again shortly.");
+    streamingUploads++;
+    return () => { streamingUploads--; };
+  }
+
+  async function list(db, digest, { namespace = null, name = null } = {}) {
     const verified = await db.query("SELECT 1 FROM namespace_maintainers WHERE token_sha256=$1 AND verified_at IS NOT NULL LIMIT 1", [digest]);
     if (!verified.rowCount) problem(403, "Enter a verified namespace publishing token.");
     const { rows } = await db.query(`
@@ -80,7 +88,8 @@ export function publishing({ database, storage, tar }) {
       FROM boxes b JOIN namespace_maintainers m ON m.namespace=b.namespace
       LEFT JOIN releases r ON r.box_name=b.name
       WHERE m.token_sha256=$1 AND m.verified_at IS NOT NULL
-      ORDER BY b.name, r.released_at DESC NULLS FIRST, r.version DESC`, [digest]);
+        AND ($2::text IS NULL OR b.namespace=$2) AND ($3::text IS NULL OR b.name=$3)
+      ORDER BY b.name, r.released_at DESC NULLS FIRST, r.version DESC`, [digest, namespace, name]);
     const boxes = new Map();
     for (const row of rows) {
       if (!boxes.has(row.name)) boxes.set(row.name, { name: row.name, description: row.description, createdAt: row.box_created_at, versions: [] });
@@ -166,33 +175,49 @@ export function publishing({ database, storage, tar }) {
     }
   }
 
-  async function uploadPart(db, digest, id, number, request, allowArchive) {
-    if (request.headers["content-type"]?.split(";")[0] !== "application/octet-stream") problem(415, "Upload an archive part.");
-    const claim = await db.transaction(async client => {
+  function checkPart(session, number, length) {
+    ensureActive(session);
+    if (session.status !== "open") problem(409, "This upload is no longer accepting parts.");
+    const bytes = Math.min(partSize, Number(session.bytes) - (number - 1) * partSize);
+    if (number < 1 || bytes < 1 || length !== bytes) problem(400, "Part length does not match the upload session.");
+  }
+
+  async function storePart(db, digest, id, number, body) {
+    return db.transaction(async client => {
       const session = await getSession(client, id, digest, true);
-      ensureActive(session);
-      if (session.status !== "open") problem(409, "This upload is no longer accepting parts.");
-      const total = Number(session.bytes);
-      const bytes = Math.min(partSize, total - (number - 1) * partSize);
-      if (number < 1 || bytes < 1 || String(bytes) !== request.headers["content-length"]) problem(400, "Part length does not match the upload session.");
-      allowArchive?.();
+      checkPart(session, number, body.length);
       if (!session.upload_id) {
         const [existing] = await storage.listMultipart(session.staging_key);
         session.upload_id = existing ?? await storage.createMultipart(session.staging_key);
-        await client.query("UPDATE upload_sessions SET upload_id=$2, last_activity=clock_timestamp() WHERE id=$1", [id, session.upload_id]);
       }
-      return bytes;
-    });
-    return db.transaction(async client => {
-      const session = await getSession(client, id, digest, true);
-      ensureActive(session);
-      if (session.status !== "open") problem(409, "This upload is no longer accepting parts.");
-      const etag = await storage.uploadPart(session.staging_key, session.upload_id, number, request, claim);
+      const etag = await storage.uploadPart(session.staging_key, session.upload_id, number, body, body.length);
       await client.query(`INSERT INTO upload_parts (session_id, part_number, etag, bytes) VALUES ($1,$2,$3,$4)
-        ON CONFLICT (session_id, part_number) DO UPDATE SET etag=EXCLUDED.etag, bytes=EXCLUDED.bytes`, [id, number, etag, claim]);
-      await client.query("UPDATE upload_sessions SET last_activity=clock_timestamp() WHERE id=$1", [id]);
-      return { partNumber: number, bytes: claim };
+        ON CONFLICT (session_id, part_number) DO UPDATE SET etag=EXCLUDED.etag, bytes=EXCLUDED.bytes`, [id, number, etag, body.length]);
+      await client.query("UPDATE upload_sessions SET upload_id=$2, last_activity=clock_timestamp() WHERE id=$1", [id, session.upload_id]);
+      return { partNumber: number, bytes: body.length };
     });
+  }
+
+  async function uploadPart(db, digest, id, number, request, allowArchive) {
+    if (request.headers["content-type"]?.split(";")[0] !== "application/octet-stream") problem(415, "Upload an archive part.");
+    const length = Number(request.headers["content-length"]);
+    checkPart(await getSession(db, id, digest), number, length);
+    const releaseSlot = reserveUpload();
+    try {
+      allowArchive();
+      // The client can take minutes to send a part. Hold no database
+      // connection or session lock while receiving its bytes.
+      const body = Buffer.allocUnsafe(length);
+      let received = 0;
+      for await (const chunk of request) {
+        if (received + chunk.length > length) problem(400, "Part length does not match the upload session.");
+        received += chunk.copy(body, received);
+      }
+      if (received !== length) problem(400, "Part length does not match the upload session.");
+      return await storePart(db, digest, id, number, body);
+    } finally {
+      releaseSlot();
+    }
   }
 
   async function complete(db, digest, id) {
@@ -433,8 +458,10 @@ export function publishing({ database, storage, tar }) {
     const bytes = Number(request.headers["content-length"]);
     // Even on a retry, verify the bytes Vagrant sends rather than trusting its declared checksum.
     const { value: { id, sha256: existingChecksum } } = await startUpload(db, digest, name, version, { provider, architecture, bytes, sha256 }, true);
-    allowArchive();
+    let releaseSlot;
     try {
+      releaseSlot = reserveUpload();
+      allowArchive();
       if (id === null) {
         const verified = await inspectArchive(request, provider, architecture, tar);
         if (verified.bytes !== bytes) problem(422, "Box size does not match.");
@@ -461,9 +488,7 @@ export function publishing({ database, storage, tar }) {
             cursor += copied;
             offset += copied;
             if (offset !== buffer.length) continue;
-            const part = Readable.from([buffer]);
-            part.headers = { "content-type": "application/octet-stream", "content-length": String(buffer.length) };
-            await uploadPart(db, digest, id, number++, part);
+            await storePart(db, digest, id, number++, buffer);
             heartbeat = performance.now();
             offset = 0;
             const remaining = bytes - (number - 1) * partSize;
@@ -476,6 +501,8 @@ export function publishing({ database, storage, tar }) {
     } catch (error) {
       if (id !== null) await db.query("UPDATE upload_sessions SET status='abandoned' WHERE id=$1 AND status IN ('open','completing')", [id]);
       throw error;
+    } finally {
+      releaseSlot?.();
     }
     const { rows: [release] } = await db.query("SELECT status FROM releases WHERE box_name=$1 AND version=$2", [name, version]);
     if (release && release.status !== "draft") await publish(db, name, version);

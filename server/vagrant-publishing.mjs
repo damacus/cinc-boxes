@@ -52,16 +52,15 @@ function publicOnly(box) {
 export function vagrantPublishing({
   database, authorised, bearerDigest, list, createBox, createVersion, requestRelease, editMetadata, releaseRow, uploadStockArchive,
 }) {
-  async function namespaceBoxes(db, digest, namespace) {
+  async function namespaceBoxes(db, digest, namespace, name = null) {
     await authorised(db, namespace, digest);
     const { rows } = await db.query(`SELECT p.* FROM vagrant_providers p
-      JOIN boxes b ON b.name=p.box_name WHERE b.namespace=$1`, [namespace]);
-    return (await list(db, digest)).filter(box => box.name.startsWith(`${namespace}/`))
-      .map(box => boxResponse(box, rows));
+      JOIN boxes b ON b.name=p.box_name WHERE b.namespace=$1 AND ($2::text IS NULL OR b.name=$2)`, [namespace, name]);
+    return (await list(db, digest, { namespace, name })).map(box => boxResponse(box, rows));
   }
 
   async function stockBox(db, digest, namespace, name) {
-    const box = (await namespaceBoxes(db, digest, namespace)).find(item => item.name === name);
+    const [box] = await namespaceBoxes(db, digest, namespace, `${namespace}/${name}`);
     if (!box) problem(404, "Box not found.");
     return box;
   }

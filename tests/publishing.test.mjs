@@ -65,18 +65,43 @@ test("a resumed upload publishes immutable bytes and Vagrant still sees them dur
   await expect(await api(first, startUpload, "POST", { ...parameters, sha256: undefined }), 400);
   const created = await (await expect(await api(first, startUpload, "POST", parameters), 201)).json();
   const upload = `/api/publish/uploads/${created.id}`;
-  const slowPart = request(first + `${upload}/parts/1`, {
-    method: "PUT",
-    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/octet-stream", "Content-Length": created.partSize },
-  });
-  slowPart.setTimeout(3000, () => slowPart.destroy(new Error("Archive part did not complete")));
-  const partResponse = once(slowPart, "response");
-  slowPart.write(archive.subarray(0, 512));
-  await wait(400);
-  slowPart.end(archive.subarray(512, created.partSize));
-  const [receivedPart] = await partResponse;
-  receivedPart.resume();
-  assert.equal(receivedPart.statusCode, 200);
+  function startPart() {
+    const stream = request(first + `${upload}/parts/1`, {
+      method: "PUT",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/octet-stream", "Content-Length": created.partSize },
+    });
+    stream.setTimeout(3000, () => stream.destroy(new Error("Archive part did not complete")));
+    const response = once(stream, "response");
+    void response.catch(() => {});
+    stream.write(archive.subarray(0, 512));
+    return { stream, response };
+  }
+
+  const paused = Array.from({ length: 8 }, startPart);
+  try {
+    await wait(400); // All parts outlive the ordinary 300 ms deadline.
+    const list = await fetch(first + protectedPath, {
+      headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(1000),
+    });
+    assert.equal(list.status, 200, "paused clients leave publishing connections available");
+    await list.json();
+
+    const extra = startPart();
+    try {
+      const [overCapacity] = await extra.response;
+      assert.equal(overCapacity.statusCode, 503);
+      overCapacity.resume();
+    } finally {
+      extra.stream.destroy();
+    }
+
+    paused[0].stream.end(archive.subarray(512, created.partSize));
+    const [receivedPart] = await paused[0].response;
+    receivedPart.resume();
+    assert.equal(receivedPart.statusCode, 200);
+  } finally {
+    paused.forEach(({ stream }) => stream.destroy());
+  }
   const resumed = await (await expect(await api(second, startUpload, "POST", parameters), 200)).json();
   assert.equal(resumed.id, created.id);
   assert.deepEqual(resumed.parts, [{ partNumber: 1, bytes: created.partSize }]);

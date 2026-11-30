@@ -116,6 +116,8 @@ dies mid-upload, wait for the lease to expire and rerun the publish command to
 get a fresh upload link. Browser uploads retain their 24-hour resume window.
 Bento jobs can upload different architectures of the same version in parallel.
 Each verified archive becomes downloadable after publication.
+Each registry replica accepts up to eight concurrent upload streams. Retry
+after a stream finishes if the server returns HTTP 503 for upload capacity.
 
 ## Build the documentation
 
