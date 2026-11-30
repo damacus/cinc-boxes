@@ -15,6 +15,44 @@ PostgreSQL and RustFS, and creates the private object-store bucket. Open
 the Compose network. The sample credentials are for local development.
 [Local quickstart]({{ '/quickstart/' | relative_url }})
 
+### Upgrade the Compose database from PostgreSQL 17
+
+PostgreSQL 19 uses a version-specific directory under
+`/var/lib/postgresql`. It refuses to start with the older volume attached.
+To migrate, stop the registry and dump the database from the previous
+checkout while PostgreSQL 17 is running.
+
+```sh
+docker compose stop registry
+backup_file="$HOME/cinc-boxes-pg17.dump"
+(umask 077; docker compose exec -T postgres pg_dump -U cinc_boxes -Fc cinc_boxes > "$backup_file")
+docker compose stop postgres
+```
+
+In the upgraded checkout, create a local Compose override named
+`compose.postgres19.yaml` with a new database volume. Choose a unique name
+if you run multiple Compose projects on the same machine.
+
+```yaml
+volumes:
+  postgres-data:
+    name: cinc-boxes-postgres19-data
+```
+
+Use the same Compose project name and include the override for each command.
+Start only PostgreSQL, restore the dump, then start the registry and check
+the catalogue before discarding any backups.
+
+```sh
+docker compose -f compose.yaml -f compose.postgres19.yaml up -d --wait postgres
+docker compose -f compose.yaml -f compose.postgres19.yaml exec -T postgres pg_restore --exit-on-error -U cinc_boxes -d cinc_boxes < "$backup_file"
+docker compose -f compose.yaml -f compose.postgres19.yaml up -d --wait
+```
+
+Keep the original database volume and the RustFS volume. To roll back before
+resuming writes, stop the new stack and start the previous checkout with the
+original project name and volume settings.
+
 ## Kubernetes with Helm
 
 The chart wraps [bjw-s app-template](https://bjw-s-labs.github.io/helm-charts/docs/app-template/)
