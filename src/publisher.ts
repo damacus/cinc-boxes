@@ -1,7 +1,11 @@
-export async function publishRequest(token, method = "GET", path = "boxes", params, payload) {
-  const headers = { Authorization: `Bearer ${token}` };
+import { decodeResponse, uploadSessionSchema } from "./api.ts";
+
+export type UploadProgress = (label: string, bytes: number | null) => void;
+
+export async function publishRequest(token: string, method = "GET", path = "boxes", params?: Record<string, string>, payload?: Record<string, unknown> | Blob): Promise<unknown> {
+  const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
   const query = new URLSearchParams(params);
-  let body;
+  let body: BodyInit | undefined;
   if (payload instanceof Blob) {
     headers["Content-Type"] = "application/octet-stream";
     body = payload;
@@ -10,13 +14,14 @@ export async function publishRequest(token, method = "GET", path = "boxes", para
     body = JSON.stringify(payload);
   }
   const response = await fetch(`/api/publish/${path}?${query}`, { headers, method, body });
-  const data = await response.json().catch(() => null);
-  if (!response.ok) throw new Error(data?.error || "Publishing request failed. Try again.");
+  const data: unknown = await response.json().catch(() => null);
+  if (!response.ok) throw new Error(data && typeof data === "object" && "error" in data && typeof data.error === "string"
+    ? data.error : "Publishing request failed. Try again.");
   if (data === null && response.status !== 204) throw new Error("The publisher returned an invalid response.");
   return data;
 }
 
-async function checksum(file, onProgress) {
+async function checksum(file: File, onProgress: UploadProgress) {
   const { createSHA256 } = await import("hash-wasm");
   const hash = await createSHA256();
   const reader = file.stream().getReader();
@@ -35,17 +40,19 @@ async function checksum(file, onProgress) {
   return hash.digest();
 }
 
-export async function uploadArchive(token, params, { provider, architecture, file }, onProgress) {
+export async function uploadArchive(token: string, params: Record<string, string>, { provider, architecture, file }: {
+  provider: string;
+  architecture: string;
+  file: File;
+}, onProgress: UploadProgress) {
   const sha256 = await checksum(file, onProgress);
-  const session = await publishRequest(token, "POST", "uploads", params, {
+  const response = await publishRequest(token, "POST", "uploads", params, {
     provider, architecture, bytes: file.size, sha256,
   });
+  const session = decodeResponse(uploadSessionSchema, response, "The publisher returned an invalid upload session.");
   if (session.state === "completed") return;
   const path = `uploads/${encodeURIComponent(session.id)}`;
-  if (session.state !== "completing") {
-    if (session.state !== "open" || !Number.isSafeInteger(session.partSize) || session.partSize <= 0) {
-      throw new Error("The publisher returned an invalid upload session.");
-    }
+  if (session.state === "open") {
     const completed = new Map(session.parts.map(part => [part.partNumber, part.bytes]));
     const count = Math.ceil(file.size / session.partSize);
     onProgress("Uploading archive", 0);

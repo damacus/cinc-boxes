@@ -9,4 +9,5 @@
 !server/**
 !src/
 !src/**
+!tsconfig.json
 !vite.config.mjs

@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { architectures, providers } from "../src/catalog.js";
+import { architectures, providers } from "../src/catalog.ts";
 import { problem } from "./archives.mjs";
 
 const digestOf = value => createHash("sha256").update(value).digest("hex");

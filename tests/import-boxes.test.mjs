@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { providers } from "../src/catalog.js";
+import { providers } from "../src/catalog.ts";
 
 test("UTM is a recognised Bento provider", () => {
   assert.equal(providers.utm, "UTM");
