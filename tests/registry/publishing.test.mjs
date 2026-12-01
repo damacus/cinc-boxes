@@ -193,6 +193,9 @@ async function stockFixture(t, options) {
   const env = { ...process.env, DATABASE_URL: database, BOX_S3_PREFIX: `stock-test-${randomUUID()}`,
     BOX_NAMESPACE_MAINTAINERS: JSON.stringify({ [namespace]: digest(token) }),
     BOX_PUBLIC_ORIGIN: downloadOrigin, BOX_UPLOAD_ORIGIN: "http://localhost" };
+  const verifier = join(working, "verify-archive");
+  writeFileSync(verifier, '#!/bin/sh\ntest ! -f "$0.disabled" || exit 1\nexec bsdtar "$@"\n', { mode: 0o700 });
+  env.BOX_TAR = verifier;
   const registry = createRegistry(env, options);
   registry.server.listen(0, "127.0.0.1");
   await once(registry.server, "listening");
@@ -207,7 +210,7 @@ async function stockFixture(t, options) {
     return response;
   }
 
-  return { api, archive, downloadOrigin, env, name, namespace, origin, registry, token };
+  return { api, archive, downloadOrigin, env, name, namespace, origin, registry, token, verifier };
 }
 
 test("stock publishing can append an architecture, retry an upload and preserve immutable bytes", async t => {
@@ -379,8 +382,8 @@ test("stock publishing can append an architecture, retry an upload and preserve 
 
 test("stock archive uploads have separate total and idle deadlines", async t => {
   const archiveBodyTimeoutMs = 400;
-  const stockUploadTimeoutMs = 2400;
-  const { api, archive, name, namespace, origin, registry, token } =
+  const stockUploadTimeoutMs = 4000;
+  const { api, archive, env, name, namespace, origin, registry, token, verifier } =
     await stockFixture(t, { archiveBodyTimeoutMs, stockUploadTimeoutMs });
   const box = `/api/v2/box/${name}`;
   const metadata = `/api/v2/vagrant/${name}`;
@@ -400,9 +403,9 @@ test("stock archive uploads have separate total and idle deadlines", async t => 
     return origin + new URL((await response.json()).upload_path).pathname;
   }
 
-  function openUpload(url, headers = {}) {
+  function openUpload(url, headers = {}, length = bytes.length) {
     const stream = request(url, {
-      method: "PUT", agent: false, headers: { ...headers, "Content-Length": bytes.length },
+      method: "PUT", agent: false, headers: { ...headers, "Content-Length": length },
     });
     t.after(() => stream.destroy());
     const response = once(stream, "response").then(([message]) => {
@@ -432,13 +435,44 @@ test("stock archive uploads have separate total and idle deadlines", async t => 
   await api(`${box}/version/1.0.0/release`, 200, "PUT");
   const snapshot = await (await api(metadata, 200, "GET", undefined, false)).json();
 
-  const active = openUpload(await uploadLink("1.0.1"));
+  writeFileSync(`${verifier}.disabled`, "");
+  try {
+    const retry = openUpload(await uploadLink("1.0.0"));
+    await wait(archiveBodyTimeoutMs + 100);
+    retry.stream.end(bytes.subarray(512));
+    assert.equal(await retry.response, 200, "a verified retry streams without invoking tar");
+  } finally {
+    rmSync(`${verifier}.disabled`);
+  }
+
+
+  const db = await openDatabase(database);
+  t.after(() => db.close());
+  const storage = createObjectStore(env);
+  t.after(() => storage.close());
+  const partSize = 8 * 1024 ** 2;
+  const active = openUpload(await uploadLink("1.0.1"), {}, partSize * 2);
+  active.stream.write(Buffer.alloc(partSize - 512));
   let bytesSent = 512;
   const activity = setInterval(() => {
     active.stream.write(bytes.subarray(bytesSent, ++bytesSent));
   }, idleTimeout / 4);
-  const safety = setTimeout(() => active.stream.destroy(new Error("No total deadline was enforced")), 6000);
+  const safety = setTimeout(() => active.stream.destroy(new Error("No total deadline was enforced")), 8000);
+  let storedPart;
   try {
+    const partDeadline = performance.now() + 3000;
+    do {
+      const { rows: [part] } = await db.query(`SELECT s.staging_key, s.upload_id
+        FROM upload_sessions s JOIN upload_parts p ON s.id=p.session_id
+        WHERE s.box_name=$1 AND s.version='1.0.1' AND p.part_number=1`, [name]);
+      if (part) {
+        storedPart = part;
+        break;
+      }
+      await wait(25);
+    } while (performance.now() < partDeadline);
+    assert.ok(storedPart, "the active upload stores a full part before timing out");
+    assert.ok((await storage.listMultipart(storedPart.staging_key)).includes(storedPart.upload_id));
     assert.equal(await active.response, 408, "active progress does not reset the total deadline");
   } finally {
     clearTimeout(safety);
@@ -460,6 +494,10 @@ test("stock archive uploads have separate total and idle deadlines", async t => 
     await wait(25);
   } while (performance.now() < retryDeadline);
   assert.ok(retried, "the expired upload releases the Variant for a fresh grant");
+
+  await registry.maintenance();
+  assert.deepEqual(await storage.listMultipart(storedPart.staging_key), []);
+  assert.equal(await storage.stat(storedPart.staging_key), null);
 
   const idle = openUpload(await uploadLink("1.0.2"));
   await assert.rejects(idle.response, { code: "ECONNRESET" }, "an idle upload disconnects before the total deadline");
