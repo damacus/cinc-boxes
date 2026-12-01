@@ -17,6 +17,9 @@ on:
       - tsconfig.json
       - vite.config.mjs
 
+  release:
+    types: [published]
+
 permissions:
   contents: read
   packages: write
@@ -37,8 +40,12 @@ jobs:
         id: metadata
         with:
           images: ghcr.io/${{ github.repository }}
-          tags: type=sha,format=long
+          flavor: latest=false
+          tags: |
+            type=sha,format=long,enable=${{ github.event_name == 'push' }}
+            type=semver,pattern={{version}},enable=${{ github.event_name == 'release' }}
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        if: steps.metadata.outputs.tags != ''
         with:
           context: .
           platforms: linux/arm64
