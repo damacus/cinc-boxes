@@ -6,7 +6,7 @@ services:
         condition: service_healthy
       rustfs:
         condition: service_started
-    command: ["sh", "-ec", "node /app/bootstrap-local.mjs && exec node server/index.mjs"]
+    command: ["sh", "-ec", "node /app/bootstrap-local.mts && exec node server/index.mjs"]
     environment:
       DATABASE_URL: postgresql://cinc_boxes:cinc-boxes-local@postgres:5432/cinc_boxes
       BOX_S3_ENDPOINT: http://rustfs:9000
@@ -15,7 +15,7 @@ services:
       AWS_SECRET_ACCESS_KEY: cinc-boxes-local-storage
       BOX_NAMESPACE_MAINTAINERS: '{"local":"1f8b39ae4851b412ca74dd1cb4198a8f061c6d4b85690bc12cda02392b730855"}'
     volumes:
-      - ./deploy/bootstrap-local.mjs:/app/bootstrap-local.mjs:ro
+      - ./deploy/bootstrap-local.mts:/app/bootstrap-local.mts:ro
     ports:
       - "127.0.0.1:${CINC_BOXES_PORT:-4174}:4174"
     healthcheck:

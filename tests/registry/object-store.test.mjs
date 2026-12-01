@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
 import test from "node:test";
-import { createObjectStore } from "../../server/object-store.mjs";
+import { createObjectStore } from "../../server/object-store.mts";
 
 test("multipart content can be resumed, published byte-for-byte and read by range", async (context) => {
   const env = { ...process.env, BOX_S3_PREFIX: `test/${randomUUID()}` };

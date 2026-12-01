@@ -13,7 +13,7 @@ test("UTM is a recognised Bento provider", () => {
   assert.equal(providers.utm, "UTM");
 });
 
-test("inventory admits backed identities and holds unknown identities or mismatching upstream checksums", t => {
+test("inventory admits backed identities and holds variants with missing or invalid evidence", t => {
   const directory = mkdtempSync(join(tmpdir(), "cinc-inventory-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const boxBytes = Buffer.from("fixture");
@@ -31,12 +31,19 @@ test("inventory admits backed identities and holds unknown identities or mismatc
     ] }],
   };
   writeFileSync(join(directory, "catalogue.json"), JSON.stringify(retained));
+  writeFileSync(join(directory, "null-version.json"), JSON.stringify({ ...retained, versions: [null, ...retained.versions] }));
+  const [release] = retained.versions;
+  writeFileSync(join(directory, "null-provider.json"), JSON.stringify({
+    ...retained, versions: [{ ...release, providers: [null, ...release.providers] }],
+  }));
   writeFileSync(join(directory, "plan.json"), JSON.stringify([
     { ...record, catalogue_file: "catalogue.json" },
     { ...record, version: "202511.26.0", catalogue_file: "catalogue.json" },
     { ...record, provider: "virtualbox", architecture: "amd64", catalogue_file: "catalogue.json" },
     { ...record },
     { ...record, catalogue_file: "catalogue.json", sha256: "a".repeat(64) },
+    { ...record, catalogue_file: "null-version.json" },
+    { ...record, catalogue_file: "null-provider.json" },
   ]));
   const command = fileURLToPath(new URL("../scripts/import-boxes.mjs", import.meta.url));
   const result = spawnSync(process.execPath, [
@@ -51,16 +58,19 @@ test("inventory admits backed identities and holds unknown identities or mismatc
   assert.match(result.stderr, /checksum differs/);
   assert.match(result.stderr, /Supply a retained catalogue_file/);
   assert.match(result.stderr, /retained inventory checksum/);
+  const held = result.stderr.trim().split("\n").map(line => JSON.parse(line));
+  assert.equal(held.length, 6);
+  assert.ok(held.every(entry => entry.status === "held"));
 });
 
-test("an import holds the entire release when one planned variant fails", async t => {
+test("an import holds releases with a failed variant or null upload completion", async t => {
   const directory = mkdtempSync(join(tmpdir(), "cinc-release-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   writeFileSync(join(directory, "fixture.box"), "fixture");
   const name = "bento/fixture";
   const url = "https://source.example/bento/fixture";
   const variant = { name: "parallels", architecture: "arm64", download_url: url };
-  const releases = ["202510.26.0", "202511.26.0"];
+  const releases = ["202510.26.0", "202511.26.0", "202512.26.0"];
   writeFileSync(join(directory, "catalogue.json"), JSON.stringify({
     tag: name,
     versions: releases.map(version => ({
@@ -75,14 +85,24 @@ test("an import holds the entire release when one planned variant fails", async 
     { ...record, version: releases[0] },
     { ...record, version: releases[0], provider: "utm", file: "missing.box" },
     { ...record, version: releases[1] },
+    { ...record, version: releases[2] },
   ]));
   const published = [];
+  let completionRequests = 0;
   const server = createServer((request, response) => {
     const { pathname, searchParams } = new URL(request.url, "http://localhost");
     if (pathname === "/api/publish/release") published.push(searchParams.get("version"));
+    let payload = { state: "completed" };
+    if (pathname === "/api/publish/uploads" && searchParams.get("version") === releases[2]) {
+      payload = { state: "open", id: "null-completion", parts: [], partSize: 8 };
+    }
+    if (pathname === "/api/publish/uploads/null-completion/complete") {
+      completionRequests++;
+      payload = null;
+    }
     request.resume();
     response.writeHead(200, { "Content-Type": "application/json" });
-    response.end(JSON.stringify({ state: "completed" }));
+    response.end(JSON.stringify(payload));
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   t.after(() => server.close());
@@ -96,5 +116,6 @@ test("an import holds the entire release when one planned variant fails", async 
     child.on("exit", resolve);
   });
   assert.equal(exitCode, 1);
+  assert.equal(completionRequests, 1);
   assert.deepEqual(published, [releases[1]]);
 });
