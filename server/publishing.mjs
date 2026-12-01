@@ -461,9 +461,16 @@ export function publishing({ database, storage, tar }) {
     try {
       allowArchive();
       if (id === null) {
-        const verified = await inspectArchive(request, provider, architecture, tar);
-        if (verified.bytes !== bytes) problem(422, "Box size does not match.");
-        if (verified.sha256 !== existingChecksum) problem(409, "That variant already references different bytes.");
+        // The stored digest identifies bytes that already passed archive verification.
+        const hash = createHash("sha256");
+        let received = 0;
+        for await (const chunk of request) {
+          received += chunk.length;
+          if (received > bytes) problem(422, "Box size does not match.");
+          hash.update(chunk);
+        }
+        if (received !== bytes) problem(422, "Box size does not match.");
+        if (hash.digest("hex") !== existingChecksum) problem(409, "That variant already references different bytes.");
       } else {
         let buffer = Buffer.allocUnsafe(Math.min(bytes, partSize));
         let offset = 0;
