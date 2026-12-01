@@ -113,7 +113,8 @@ abandoned multipart uploads with `scripts/configure-bucket.mjs` or your
 object-store tooling.
 
 A stock Vagrant archive upload can send bytes for up to 24 hours. The
-registry closes connections after 45 seconds of socket inactivity. Configure
+registry closes connections after 45 seconds of socket inactivity while
+receiving the archive. Configure
 the upload ingress, including any route at `BOX_UPLOAD_ORIGIN`, to stream the
 body and allow the full upload window plus time for archive verification.
 Check the proxy's body, idle and overall request limits independently.

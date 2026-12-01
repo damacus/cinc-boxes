@@ -176,7 +176,7 @@ test("a resumed upload publishes immutable bytes and Vagrant still sees them dur
   assert.equal(page.boxes[0].name, name);
 });
 
-test("stock publishing can append an architecture, retry an upload and preserve immutable bytes", async t => {
+async function stockFixture(t, options) {
   const token = randomUUID();
   const namespace = `stock-${randomUUID()}`;
   const name = `${namespace}/fixture`;
@@ -193,8 +193,7 @@ test("stock publishing can append an architecture, retry an upload and preserve 
   const env = { ...process.env, DATABASE_URL: database, BOX_S3_PREFIX: `stock-test-${randomUUID()}`,
     BOX_NAMESPACE_MAINTAINERS: JSON.stringify({ [namespace]: digest(token) }),
     BOX_PUBLIC_ORIGIN: downloadOrigin, BOX_UPLOAD_ORIGIN: "http://localhost" };
-  const stockUploadTimeoutMs = 3000;
-  const registry = createRegistry(env, { requestBodyTimeoutMs: 300, stockUploadTimeoutMs });
+  const registry = createRegistry(env, options);
   registry.server.listen(0, "127.0.0.1");
   await once(registry.server, "listening");
   t.after(() => registry.close());
@@ -208,6 +207,12 @@ test("stock publishing can append an architecture, retry an upload and preserve 
     return response;
   }
 
+  return { api, archive, downloadOrigin, env, name, namespace, origin, registry, token };
+}
+
+test("stock publishing can append an architecture, retry an upload and preserve immutable bytes", async t => {
+  const { api, archive, downloadOrigin, env, name, namespace, origin, registry, token } =
+    await stockFixture(t, { requestBodyTimeoutMs: 300 });
   const box = `/api/v2/box/${name}`;
   const version = `${box}/version/1.0.0`;
   const publicMetadata = `/api/v2/vagrant/${name}`;
@@ -279,7 +284,7 @@ test("stock publishing can append an architecture, retry an upload and preserve 
       await use(session.id, async () => {
         stream.end(bytes.subarray(firstChunk));
         return responseStatus;
-      }, responseStatus);
+      });
     } finally {
       stream.destroy();
     }
@@ -341,45 +346,6 @@ test("stock publishing can append an architecture, retry an upload and preserve 
   assert.deepEqual(duplicateVersion.providers.map(({ architecture, checksum }) => [architecture, checksum]).sort(),
     [["amd64", digest(amd)], ["arm64", digest(arm)]]);
 
-  const deadlineVersion = `${box}/version/1.0.2`;
-  await api(`${box}/versions`, 201, "POST", { version: { version: "1.0.2" } });
-  await api(`${deadlineVersion}/providers`, 201, "POST", { provider: { name: "virtualbox", architecture: "arm64" } });
-  await withStreamingUpload("arm64", arm, "1.0.2", async (_id, finish) => {
-    await wait(stockUploadTimeoutMs + 100);
-    assert.equal(await finish(), 408);
-  });
-  assert.deepEqual(await (await api(publicMetadata, 200, "GET", undefined, false)).json(), snapshot);
-  async function retryExpiredUpload() {
-    // The stock error can reach the client while the server is still abandoning staging.
-    const deadline = performance.now() + 5_000;
-    do {
-      const link = await uploadLink("arm64", deadlineVersion);
-      const response = await fetch(origin + link, { method: "PUT", body: arm });
-      if (response.status === 200) {
-        await response.body.cancel();
-        return;
-      }
-      assert.equal(response.status, 409, await response.text());
-      await wait(25);
-    } while (performance.now() < deadline);
-    assert.fail("The expired upload did not release the Variant for retry");
-  }
-
-  await retryExpiredUpload();
-
-  const idleVersion = `${box}/version/1.0.3`;
-  await api(`${box}/versions`, 201, "POST", { version: { version: "1.0.3" } });
-  await api(`${idleVersion}/providers`, 201, "POST", { provider: { name: "virtualbox", architecture: "arm64" } });
-  const idleTimeout = registry.server.timeout;
-  try {
-    registry.server.setTimeout(1000);
-    await withStreamingUpload("arm64", arm, "1.0.3", async (_id, _finish, responseStatus) => {
-      await assert.rejects(responseStatus, { code: "ECONNRESET" });
-    });
-  } finally {
-    registry.server.setTimeout(idleTimeout);
-  }
-
   const next = `${box}/version/1.0.1`;
   await api(`${box}/versions`, 201, "POST", { version: { version: "1.0.1" } });
   await api(`${next}/providers`, 201, "POST", { provider: { name: "virtualbox", architecture: "arm64" } });
@@ -409,4 +375,92 @@ test("stock publishing can append an architecture, retry an upload and preserve 
   await registry.maintenance();
   const recovered = await (await api(publicMetadata, 200, "GET", undefined, false)).json();
   assert.equal(recovered.versions.find(item => item.version === "1.0.0").description, "Recovered metadata edit");
+});
+
+test("stock archive uploads have separate total and idle deadlines", async t => {
+  const archiveBodyTimeoutMs = 400;
+  const stockUploadTimeoutMs = 2400;
+  const { api, archive, name, namespace, origin, registry, token } =
+    await stockFixture(t, { archiveBodyTimeoutMs, stockUploadTimeoutMs });
+  const box = `/api/v2/box/${name}`;
+  const metadata = `/api/v2/vagrant/${name}`;
+  const bytes = archive("arm64", 4096);
+  const idleTimeout = 1000;
+  registry.server.setTimeout(idleTimeout);
+
+  await api("/api/v2/boxes", 201, "POST", { box: { username: namespace, name: "fixture" } });
+  for (const version of ["1.0.0", "1.0.1", "1.0.2", "1.0.3"]) {
+    await api(`${box}/versions`, 201, "POST", { version: { version } });
+    await api(`${box}/version/${version}/providers`, 201, "POST",
+      { provider: { name: "virtualbox", architecture: "arm64" } });
+  }
+
+  async function uploadLink(version) {
+    const response = await api(`${box}/version/${version}/provider/virtualbox/arm64/upload`, 200);
+    return origin + new URL((await response.json()).upload_path).pathname;
+  }
+
+  function openUpload(url, headers = {}) {
+    const stream = request(url, {
+      method: "PUT", agent: false, headers: { ...headers, "Content-Length": bytes.length },
+    });
+    t.after(() => stream.destroy());
+    const response = once(stream, "response").then(([message]) => {
+      message.resume();
+      return message.statusCode;
+    });
+    // Callers can check the socket error after a delay without an unhandled rejection.
+    void response.catch(() => {});
+    stream.write(bytes.subarray(0, 512));
+    return { stream, response };
+  }
+
+  const parameters = new URLSearchParams({ box: name, version: "1.0.3" });
+  const browserSession = await api(`/api/publish/uploads?${parameters}`, 201, "POST", {
+    provider: "virtualbox", architecture: "arm64", bytes: bytes.length, sha256: digest(bytes),
+  });
+  const { id } = await browserSession.json();
+  const browser = openUpload(`${origin}/api/publish/uploads/${id}/parts/1`, {
+    Authorization: `Bearer ${token}`, "Content-Type": "application/octet-stream",
+  });
+  assert.equal(await browser.response, 408, "browser parts still have the original archive deadline");
+
+  const slow = openUpload(await uploadLink("1.0.0"));
+  await wait(archiveBodyTimeoutMs + 100);
+  slow.stream.end(bytes.subarray(512));
+  assert.equal(await slow.response, 200, "the stock upload outlives the browser archive deadline");
+  await api(`${box}/version/1.0.0/release`, 200, "PUT");
+  const snapshot = await (await api(metadata, 200, "GET", undefined, false)).json();
+
+  const active = openUpload(await uploadLink("1.0.1"));
+  let bytesSent = 512;
+  const activity = setInterval(() => {
+    active.stream.write(bytes.subarray(bytesSent, ++bytesSent));
+  }, idleTimeout / 4);
+  const safety = setTimeout(() => active.stream.destroy(new Error("No total deadline was enforced")), 6000);
+  try {
+    assert.equal(await active.response, 408, "active progress does not reset the total deadline");
+  } finally {
+    clearTimeout(safety);
+    clearInterval(activity);
+  }
+  assert.deepEqual(await (await api(metadata, 200, "GET", undefined, false)).json(), snapshot);
+
+  // The stock error can reach the client while the server is still abandoning staging.
+  const retryDeadline = performance.now() + 5000;
+  let retried = false;
+  do {
+    const response = await fetch(await uploadLink("1.0.1"), { method: "PUT", body: bytes });
+    if (response.status === 200) {
+      await response.body.cancel();
+      retried = true;
+      break;
+    }
+    assert.equal(response.status, 409, await response.text());
+    await wait(25);
+  } while (performance.now() < retryDeadline);
+  assert.ok(retried, "the expired upload releases the Variant for a fresh grant");
+
+  const idle = openUpload(await uploadLink("1.0.2"));
+  await assert.rejects(idle.response, { code: "ECONNRESET" }, "an idle upload disconnects before the total deadline");
 });

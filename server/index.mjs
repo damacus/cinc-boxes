@@ -128,6 +128,7 @@ async function staticResponse(client, request, response, { pathname }) {
 
 export function createRegistry(env = process.env, {
   requestBodyTimeoutMs = 120_000,
+  archiveBodyTimeoutMs = archiveTimeoutMs,
   stockUploadTimeoutMs = stockArchiveTimeoutMs,
 } = {}) {
   if (!env.DATABASE_URL) throw new Error("Set DATABASE_URL for Cinc Boxes.");
@@ -221,7 +222,7 @@ export function createRegistry(env = process.env, {
       stock: false,
       allowArchive() {
         if (response.writableEnded || response.destroyed) return;
-        limitBody(context.stock ? stockUploadTimeoutMs : archiveTimeoutMs, context.stock);
+        limitBody(context.stock ? stockUploadTimeoutMs : archiveBodyTimeoutMs, context.stock);
         // Keep the ordinary idle timeout while receiving bytes. Verification
         // can take longer after the client has finished sending the archive.
         request.once("end", () => response.setTimeout(archiveTimeoutMs));
