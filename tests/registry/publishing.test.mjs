@@ -193,7 +193,8 @@ test("stock publishing can append an architecture, retry an upload and preserve 
   const env = { ...process.env, DATABASE_URL: database, BOX_S3_PREFIX: `stock-test-${randomUUID()}`,
     BOX_NAMESPACE_MAINTAINERS: JSON.stringify({ [namespace]: digest(token) }),
     BOX_PUBLIC_ORIGIN: downloadOrigin, BOX_UPLOAD_ORIGIN: "http://localhost" };
-  const registry = createRegistry(env, { requestBodyTimeoutMs: 300 });
+  const stockUploadTimeoutMs = 3000;
+  const registry = createRegistry(env, { requestBodyTimeoutMs: 300, stockUploadTimeoutMs });
   registry.server.listen(0, "127.0.0.1");
   await once(registry.server, "listening");
   t.after(() => registry.close());
@@ -252,7 +253,7 @@ test("stock publishing can append an architecture, retry an upload and preserve 
 
   async function withStreamingUpload(architecture, bytes, target, use) {
     const link = await uploadLink(architecture, `${box}/version/${target}`);
-    const stream = request(origin + link, { method: "PUT", headers: { "Content-Length": bytes.length } });
+    const stream = request(origin + link, { method: "PUT", agent: false, headers: { "Content-Length": bytes.length } });
     const responseStatus = new Promise((resolve, reject) => {
       stream.once("response", response => {
         response.resume();
@@ -278,7 +279,7 @@ test("stock publishing can append an architecture, retry an upload and preserve 
       await use(session.id, async () => {
         stream.end(bytes.subarray(firstChunk));
         return responseStatus;
-      });
+      }, responseStatus);
     } finally {
       stream.destroy();
     }
@@ -339,6 +340,45 @@ test("stock publishing can append an architecture, retry an upload and preserve 
   assert.equal(duplicateVersion.status, "active");
   assert.deepEqual(duplicateVersion.providers.map(({ architecture, checksum }) => [architecture, checksum]).sort(),
     [["amd64", digest(amd)], ["arm64", digest(arm)]]);
+
+  const deadlineVersion = `${box}/version/1.0.2`;
+  await api(`${box}/versions`, 201, "POST", { version: { version: "1.0.2" } });
+  await api(`${deadlineVersion}/providers`, 201, "POST", { provider: { name: "virtualbox", architecture: "arm64" } });
+  await withStreamingUpload("arm64", arm, "1.0.2", async (_id, finish) => {
+    await wait(stockUploadTimeoutMs + 100);
+    assert.equal(await finish(), 408);
+  });
+  assert.deepEqual(await (await api(publicMetadata, 200, "GET", undefined, false)).json(), snapshot);
+  async function retryExpiredUpload() {
+    // The stock error can reach the client while the server is still abandoning staging.
+    const deadline = performance.now() + 5_000;
+    do {
+      const link = await uploadLink("arm64", deadlineVersion);
+      const response = await fetch(origin + link, { method: "PUT", body: arm });
+      if (response.status === 200) {
+        await response.body.cancel();
+        return;
+      }
+      assert.equal(response.status, 409, await response.text());
+      await wait(25);
+    } while (performance.now() < deadline);
+    assert.fail("The expired upload did not release the Variant for retry");
+  }
+
+  await retryExpiredUpload();
+
+  const idleVersion = `${box}/version/1.0.3`;
+  await api(`${box}/versions`, 201, "POST", { version: { version: "1.0.3" } });
+  await api(`${idleVersion}/providers`, 201, "POST", { provider: { name: "virtualbox", architecture: "arm64" } });
+  const idleTimeout = registry.server.timeout;
+  try {
+    registry.server.setTimeout(1000);
+    await withStreamingUpload("arm64", arm, "1.0.3", async (_id, _finish, responseStatus) => {
+      await assert.rejects(responseStatus, { code: "ECONNRESET" });
+    });
+  } finally {
+    registry.server.setTimeout(idleTimeout);
+  }
 
   const next = `${box}/version/1.0.1`;
   await api(`${box}/versions`, 201, "POST", { version: { version: "1.0.1" } });

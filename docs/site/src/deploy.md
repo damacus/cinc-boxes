@@ -112,9 +112,17 @@ together, and test restoring them together. Set an S3 lifecycle rule for
 abandoned multipart uploads with `scripts/configure-bucket.mjs` or your
 object-store tooling.
 
-Stock Vagrant uploads renew a 90-second lease while they stream. If a replica
-dies mid-upload, wait for the lease to expire and rerun the publish command to
-get a fresh upload link. Browser uploads retain their 24-hour resume window.
+A stock Vagrant archive upload can send bytes for up to 24 hours. The
+registry closes connections after 45 seconds of socket inactivity. Configure
+the upload ingress, including any route at `BOX_UPLOAD_ORIGIN`, to stream the
+body and allow the full upload window plus time for archive verification.
+Check the proxy's body, idle and overall request limits independently.
+
+Stock Vagrant uploads renew a 90-second lease while they stream. If a
+connection drops, rerun the publish command to obtain a fresh upload link
+and send the archive again. If a replica dies mid-upload, allow up to
+90 seconds for its lease to expire before retrying. Browser uploads retain
+their 24-hour resume window.
 Bento jobs can upload different architectures of the same version in parallel.
 Each verified archive becomes downloadable after publication.
 Each registry replica accepts up to eight concurrent upload streams. Retry

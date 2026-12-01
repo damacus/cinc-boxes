@@ -17,6 +17,7 @@ const types = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", "
 const boxName = "[a-z0-9][a-z0-9._-]{0,79}/[a-z0-9][a-z0-9._-]{0,79}";
 const uploadContentType = "application/octet-stream";
 const archiveTimeoutMs = 35 * 60 * 1000;
+const stockArchiveTimeoutMs = 24 * 60 * 60 * 1000;
 
 function json(response, status, value) {
   response.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
@@ -125,7 +126,10 @@ async function staticResponse(client, request, response, { pathname }) {
   else await pipeline(createReadStream(path), response);
 }
 
-export function createRegistry(env = process.env, { requestBodyTimeoutMs = 120_000 } = {}) {
+export function createRegistry(env = process.env, {
+  requestBodyTimeoutMs = 120_000,
+  stockUploadTimeoutMs = stockArchiveTimeoutMs,
+} = {}) {
   if (!env.DATABASE_URL) throw new Error("Set DATABASE_URL for Cinc Boxes.");
   const storage = createObjectStore(env);
   const client = resolve("dist/client");
@@ -200,12 +204,15 @@ export function createRegistry(env = process.env, { requestBodyTimeoutMs = 120_0
   // so only a validated archive PUT can receive the longer window.
   const server = createServer({ requestTimeout: 0, headersTimeout: 60_000 }, (request, response) => {
     let bodyTimer;
-    function limitBody(timeout) {
+    function limitBody(timeout, abortStockArchive = false) {
       clearTimeout(bodyTimer);
       bodyTimer = setTimeout(() => {
         if (request.complete) return;
         if (response.headersSent) return request.destroy();
         response.setHeader("Connection", "close");
+        // End the admitted archive stream after delivering the error so that
+        // its publisher can abandon staging and promptly release the Variant.
+        if (abortStockArchive) response.once("finish", () => request.destroy());
         const message = "Timed out receiving the request body.";
         json(response, 408, context.stock ? { errors: [message] } : { error: message });
       }, timeout).unref();
@@ -214,7 +221,7 @@ export function createRegistry(env = process.env, { requestBodyTimeoutMs = 120_0
       stock: false,
       allowArchive() {
         if (response.writableEnded || response.destroyed) return;
-        limitBody(archiveTimeoutMs);
+        limitBody(context.stock ? stockUploadTimeoutMs : archiveTimeoutMs, context.stock);
         // Keep the ordinary idle timeout while receiving bytes. Verification
         // can take longer after the client has finished sending the archive.
         request.once("end", () => response.setTimeout(archiveTimeoutMs));
