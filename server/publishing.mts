@@ -1,7 +1,15 @@
 import { createHash, randomUUID } from "node:crypto";
-import { vagrantPublishing } from "./vagrant-publishing.mjs";
+import type { IncomingMessage } from "node:http";
+import { z } from "zod/mini";
+import { vagrantPublishing, type VagrantUploadGrant } from "./vagrant-publishing.mts";
 import { architectures, providers } from "../src/catalog.ts";
-import { inspectArchive, problem } from "./archives.mjs";
+import { inspectArchive, problem } from "./archives.mts";
+import { registryBoxSchema, type Database, type DatabaseClient, type RegistryBox } from "./database.mts";
+import type { ObjectStore } from "./object-store.mts";
+import {
+  isRecord, releaseRowSchema, releaseStatus,
+  type AllowArchive, type DatabaseProvider, type ReadJson, type ReleaseRow,
+} from "./publishing-types.mts";
 
 const identifier = /^[a-z0-9][a-z0-9._-]{0,79}$/;
 const versionPattern = /^\d{1,9}\.\d{1,9}\.\d{1,9}$/;
@@ -13,23 +21,61 @@ const stockHeartbeatMs = 15_000;
 const activeSince = "statement_timestamp() - CASE WHEN stock_upload THEN interval '90 seconds' ELSE interval '24 hours' END";
 const uuid = /^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/;
 
-export const artifactKey = checksum => `artifacts/${checksum}.box`;
-export const metadataKey = name => `published/metadata/${name}.json`;
-export const publishedArtifactKey = checksum => `published/artifacts/${checksum}.json`;
+const checksumRow = z.object({ sha256: z.string() });
+const boxRow = z.object({ name: z.string(), description: z.string(), created_at: z.date() });
+const publishingArtifacts = z.array(z.object({
+  provider: z.string(), architecture: z.string(), sha256: z.string(), bytes: z.number(), createdAt: z.string(),
+}));
+// PostgreSQL reports bigint columns as strings and JSON aggregates carry numbers.
+const databaseBytes = z.union([z.string(), z.number()]);
+const releaseIdentityRow = z.object({ box_name: z.string(), version: z.string() });
+const uploadSessionRow = z.extend(releaseIdentityRow, {
+  id: z.string(), provider: z.string(), architecture: z.string(),
+  staging_key: z.string(), upload_id: z.nullable(z.string()), bytes: databaseBytes, expected_sha256: z.nullable(z.string()),
+  status: z.enum(["open", "completing", "completed", "abandoned"]), sha256: z.nullable(z.string()),
+  checksum_origin: z.enum(["local", "upstream"]), source_url: z.nullable(z.string()), attestation: z.unknown(),
+  stock_upload: z.boolean(),
+});
+const activeUploadSessionRow = z.extend(uploadSessionRow, { active: z.boolean() });
+const staleUploadSessionRow = z.pick(uploadSessionRow, { id: true, staging_key: true, upload_id: true });
+const uploadPartRow = z.object({ part_number: z.number(), etag: z.string(), bytes: databaseBytes });
 
-export function namespaceOf(name) {
-  const parts = typeof name === "string" ? name.split("/") : [];
+type UploadSession = z.infer<typeof activeUploadSessionRow>;
+type UploadPart = { partNumber: number; etag: string; bytes: number };
+type PublishingArtifact = { provider: string; architecture: string; sha256: string; bytes: number; createdAt?: string };
+export type PublishingRelease = ReturnType<typeof versionState>;
+export type PublishingBox = { name: string; description: string; createdAt: Date; versions: PublishingRelease[] };
+
+export const artifactKey = (checksum: string) => `artifacts/${checksum}.box`;
+export const metadataKey = (name: string) => `published/metadata/${name}.json`;
+export const publishedArtifactKey = (checksum: string) => `published/artifacts/${checksum}.json`;
+
+function boxIdentity(name: unknown) {
+  if (typeof name !== "string") problem(400, "Use a lowercase namespace/box name.");
+  const parts = name.split("/");
   if (parts.length !== 2 || !parts.every(part => identifier.test(part))) problem(400, "Use a lowercase namespace/box name.");
-  return parts[0];
+  return { name, namespace: parts[0] };
 }
 
-function bearerDigest(request) {
+export function namespaceOf(name: unknown) {
+  return boxIdentity(name).namespace;
+}
+
+async function* archiveChunks(request: IncomingMessage) {
+  const body: AsyncIterable<unknown> = request;
+  for await (const chunk of body) {
+    if (!Buffer.isBuffer(chunk)) problem(400, "Upload an archive.");
+    yield chunk;
+  }
+}
+
+function bearerDigest(request: IncomingMessage) {
   const match = /^Bearer (\S{1,512})$/.exec(request.headers.authorization || "");
   if (!match) problem(401, "Enter a publishing token.");
   return createHash("sha256").update(match[1]).digest("hex");
 }
 
-async function authorised(client, namespace, digest) {
+async function authorised(client: DatabaseClient, namespace: string, digest: string) {
   const result = await client.query(
     "SELECT 1 FROM namespace_maintainers WHERE namespace = $1 AND token_sha256 = $2 AND verified_at IS NOT NULL",
     [namespace, digest],
@@ -37,12 +83,12 @@ async function authorised(client, namespace, digest) {
   if (!result.rowCount) problem(403, "A verified maintainer of this namespace must perform this action.");
 }
 
-export async function provisionMaintainers(database, config) {
-  const namespaces = JSON.parse(config || "{}");
-  if (!namespaces || typeof namespaces !== "object" || Array.isArray(namespaces)) throw new Error("Invalid BOX_NAMESPACE_MAINTAINERS");
+export async function provisionMaintainers(database: Database, config: string | undefined) {
+  const namespaces: unknown = JSON.parse(config || "{}");
+  if (!isRecord(namespaces)) throw new Error("Invalid BOX_NAMESPACE_MAINTAINERS");
   await database.transaction(async client => {
     for (const [name, value] of Object.entries(namespaces).sort(([a], [b]) => a.localeCompare(b))) {
-      const digests = Array.isArray(value) ? value : [value];
+      const digests: unknown[] = Array.isArray(value) ? value : [value];
       if (!identifier.test(name) || !digests.every(digest => typeof digest === "string" && checksumPattern.test(digest))) {
         throw new Error("Invalid namespace maintainer configuration");
       }
@@ -55,18 +101,18 @@ export async function provisionMaintainers(database, config) {
   });
 }
 
-function versionState(row) {
+function versionState(row: ReleaseRow, artifacts: PublishingArtifact[] = []) {
   return {
     version: row.version,
     notes: row.notes,
     createdAt: row.created_at,
     state: row.status,
     releasedAt: row.status === "published" ? row.released_at : undefined,
-    artifacts: row.artifacts || [],
+    artifacts,
   };
 }
 
-export function publishing({ database, storage, tar }) {
+export function publishing({ database, storage, tar }: { database: DatabaseProvider; storage: ObjectStore; tar: string }) {
   let streamingUploads = 0;
 
   function reserveUpload() {
@@ -75,7 +121,7 @@ export function publishing({ database, storage, tar }) {
     return () => { streamingUploads--; };
   }
 
-  async function list(db, digest, { namespace = null, name = null } = {}) {
+  async function list(db: DatabaseClient, digest: string, { namespace = null, name = null }: { namespace?: string | null; name?: string | null } = {}) {
     const verified = await db.query("SELECT 1 FROM namespace_maintainers WHERE token_sha256=$1 AND verified_at IS NOT NULL LIMIT 1", [digest]);
     if (!verified.rowCount) problem(403, "Enter a verified namespace publishing token.");
     const { rows } = await db.query(`
@@ -90,53 +136,62 @@ export function publishing({ database, storage, tar }) {
       WHERE m.token_sha256=$1 AND m.verified_at IS NOT NULL
         AND ($2::text IS NULL OR b.namespace=$2) AND ($3::text IS NULL OR b.name=$3)
       ORDER BY b.name, r.released_at DESC NULLS FIRST, r.version DESC`, [digest, namespace, name]);
-    const boxes = new Map();
+    const boxes = new Map<string, PublishingBox>();
     for (const row of rows) {
-      if (!boxes.has(row.name)) boxes.set(row.name, { name: row.name, description: row.description, createdAt: row.box_created_at, versions: [] });
-      if (row.version) boxes.get(row.name).versions.push(versionState(row));
+      const { name, description, created_at: createdAt } = boxRow.parse({ ...row, created_at: row.box_created_at });
+      let box = boxes.get(name);
+      if (!box) {
+        box = { name, description, createdAt, versions: [] };
+        boxes.set(name, box);
+      }
+      if (row.version !== null) box.versions.push(versionState(releaseRowSchema.parse(row), publishingArtifacts.parse(row.artifacts)));
     }
     return [...boxes.values()];
   }
 
-  async function releaseRow(client, name, version) {
+  async function releaseRow(client: DatabaseClient, name: string, version: string | null) {
     const { rows } = await client.query("SELECT * FROM releases WHERE box_name=$1 AND version=$2 FOR UPDATE", [name, version]);
     if (!rows[0]) problem(404, "Version not found.");
-    return rows[0];
+    return releaseRowSchema.parse(rows[0]);
   }
 
-  async function getSession(client, id, digest, lock = false) {
+  async function getSession(client: DatabaseClient, id: string, digest: string, lock = false) {
     if (!uuid.test(id)) problem(404, "Upload session not found.");
     const { rows } = await client.query(
       `SELECT *, last_activity >= ${activeSince} AS active FROM upload_sessions WHERE id=$1${lock ? " FOR UPDATE" : ""}`, [id],
     );
-    const session = rows[0];
-    if (!session) problem(404, "Upload session not found.");
+    if (!rows[0]) problem(404, "Upload session not found.");
+    const session = activeUploadSessionRow.parse(rows[0]);
     await authorised(client, namespaceOf(session.box_name), digest);
     return session;
   }
 
-  async function partList(client, id) {
+  async function partList(client: DatabaseClient, id: string): Promise<UploadPart[]> {
     const { rows } = await client.query("SELECT part_number, etag, bytes FROM upload_parts WHERE session_id=$1 ORDER BY part_number", [id]);
-    return rows.map(row => ({ partNumber: row.part_number, etag: row.etag, bytes: Number(row.bytes) }));
+    return rows.map(row => {
+      const { part_number: partNumber, etag, bytes } = uploadPartRow.parse(row);
+      return { partNumber, etag, bytes: Number(bytes) };
+    });
   }
 
-  function sessionInfo(session, parts = []) {
+  function sessionInfo(session: { id: string | null; status: UploadSession["status"]; sha256?: string | null }, parts: UploadPart[] = []) {
     return { id: session.id, partSize, state: session.status, sha256: session.sha256,
       parts: parts.map(({ partNumber, bytes }) => ({ partNumber, bytes })) };
   }
 
-  async function startUpload(db, digest, name, version, payload, stockUpload = false) {
-    const namespace = namespaceOf(name);
+  async function startUpload(db: Database, digest: string, box: string | null, version: string | null, payload: Record<string, unknown>, stockUpload = false) {
+    const { name, namespace } = boxIdentity(box);
     const { provider, architecture, bytes, sha256, checksumOrigin = "local", sourceUrl = null, attestation = null } = payload;
     const expected = sha256;
-    if (!Object.hasOwn(providers, provider) || !architectures.includes(architecture)) problem(400, "Choose a valid provider and architecture.");
-    if (!Number.isSafeInteger(bytes) || bytes < 1 || bytes > uploadLimit) problem(400, "Box must be between 1 byte and 32 GiB.");
+    if (typeof provider !== "string" || !Object.hasOwn(providers, provider)
+      || typeof architecture !== "string" || !architectures.includes(architecture)) problem(400, "Choose a valid provider and architecture.");
+    if (typeof bytes !== "number" || !Number.isSafeInteger(bytes) || bytes < 1 || bytes > uploadLimit) problem(400, "Box must be between 1 byte and 32 GiB.");
     if (!(stockUpload && expected === null) && (typeof expected !== "string" || !checksumPattern.test(expected))) problem(400, "A valid SHA-256 is required to resume an upload.");
-    if (!["local", "upstream"].includes(checksumOrigin)) problem(400, "Choose a valid checksum origin.");
+    if (checksumOrigin !== "local" && checksumOrigin !== "upstream") problem(400, "Choose a valid checksum origin.");
     if (sourceUrl !== null && (typeof sourceUrl !== "string" || sourceUrl.length > 2048 || !/^https?:\/\//.test(sourceUrl))) {
       problem(400, "Provide an HTTP or HTTPS provenance URL.");
     }
-    if (attestation !== null && (typeof attestation !== "object" || Array.isArray(attestation)
+    if (attestation !== null && (!isRecord(attestation)
       || JSON.stringify(attestation).length > 4096)) problem(400, "Provide a compact attestation record.");
     return db.transaction(async client => {
       await authorised(client, namespace, digest);
@@ -145,13 +200,15 @@ export function publishing({ database, storage, tar }) {
       const match = "box_name=$1 AND version=$2 AND provider=$3 AND architecture=$4";
       const existing = (await client.query(`SELECT sha256 FROM variants WHERE ${match}`, identity)).rows[0];
       if (existing) {
-        if (expected !== null && expected !== existing.sha256) problem(409, "That variant already references different bytes.");
-        return { status: 200, value: sessionInfo({ id: null, status: "completed", sha256: existing.sha256 }) };
+        const { sha256 } = checksumRow.parse(existing);
+        if (expected !== null && expected !== sha256) problem(409, "That variant already references different bytes.");
+        return { status: 200, value: sessionInfo({ id: null, status: "completed", sha256 }) };
       }
       if (release.status !== "draft" && !stockUpload) problem(409, "This release can no longer accept variants.");
-      const current = (await client.query(`SELECT * FROM upload_sessions WHERE ${match}
-        AND status IN ('open','completing') AND last_activity >= ${activeSince} FOR UPDATE`, identity)).rows[0];
-      if (current) {
+      const { rows: [row] } = await client.query(`SELECT * FROM upload_sessions WHERE ${match}
+        AND status IN ('open','completing') AND last_activity >= ${activeSince} FOR UPDATE`, identity);
+      if (row) {
+        const current = uploadSessionRow.parse(row);
         if (stockUpload || current.stock_upload) problem(409, "An upload for this variant is in progress. Try again after it completes or expires.");
         if (Number(current.bytes) !== bytes || current.expected_sha256 !== expected) problem(409, "An upload for a different archive is in progress.");
         await client.query("UPDATE upload_sessions SET last_activity=clock_timestamp() WHERE id=$1", [current.id]);
@@ -169,20 +226,20 @@ export function publishing({ database, storage, tar }) {
     });
   }
 
-  function ensureActive(session) {
+  function ensureActive(session: UploadSession) {
     if (session.status === "abandoned" || !session.active) {
       problem(410, "This upload session has expired. Start a new upload.");
     }
   }
 
-  function checkPart(session, number, length) {
+  function checkPart(session: UploadSession, number: number, length: number) {
     ensureActive(session);
     if (session.status !== "open") problem(409, "This upload is no longer accepting parts.");
     const bytes = Math.min(partSize, Number(session.bytes) - (number - 1) * partSize);
     if (number < 1 || bytes < 1 || length !== bytes) problem(400, "Part length does not match the upload session.");
   }
 
-  async function storePart(db, digest, id, number, body) {
+  async function storePart(db: Database, digest: string, id: string, number: number, body: Buffer) {
     return db.transaction(async client => {
       const session = await getSession(client, id, digest, true);
       checkPart(session, number, body.length);
@@ -198,7 +255,7 @@ export function publishing({ database, storage, tar }) {
     });
   }
 
-  async function uploadPart(db, digest, id, number, request, allowArchive) {
+  async function uploadPart(db: Database, digest: string, id: string, number: number, request: IncomingMessage, allowArchive: AllowArchive) {
     if (request.headers["content-type"]?.split(";")[0] !== "application/octet-stream") problem(415, "Upload an archive part.");
     const length = Number(request.headers["content-length"]);
     checkPart(await getSession(db, id, digest), number, length);
@@ -209,7 +266,7 @@ export function publishing({ database, storage, tar }) {
       // connection or session lock while receiving its bytes.
       const body = Buffer.allocUnsafe(length);
       let received = 0;
-      for await (const chunk of request) {
+      for await (const chunk of archiveChunks(request)) {
         if (received + chunk.length > length) problem(400, "Part length does not match the upload session.");
         received += chunk.copy(body, received);
       }
@@ -220,7 +277,7 @@ export function publishing({ database, storage, tar }) {
     }
   }
 
-  async function complete(db, digest, id) {
+  async function complete(db: Database, digest: string, id: string) {
     const identity = await getSession(db, id, digest);
     if (identity.status === "completed") return sessionInfo(identity);
     await db.transaction(async client => {
@@ -240,6 +297,7 @@ export function publishing({ database, storage, tar }) {
         if (release.status !== "draft" && !session.stock_upload) problem(409, "This release can no longer accept variants.");
         const parts = await partList(client, id);
         if (!await storage.stat(session.staging_key)) {
+          if (!session.upload_id) throw new Error("Upload session has no multipart upload ID.");
           await storage.finishMultipart(session.staging_key, session.upload_id, parts);
         }
         const stream = await storage.open(session.staging_key);
@@ -260,46 +318,49 @@ export function publishing({ database, storage, tar }) {
         return sessionInfo({ ...session, status: "completed", sha256: verified.sha256 });
       });
     } catch (error) {
-      if (error.status === 422) {
+      if (isRecord(error) && error.status === 422) {
         await db.query("UPDATE upload_sessions SET status='abandoned' WHERE id=$1 AND status='completing'", [id]);
       }
       throw error;
     }
   }
 
-  async function writeSnapshot(client, candidate) {
+  async function writeSnapshot(client: DatabaseClient, candidate: RegistryBox) {
     const { name } = candidate;
     const key = metadataKey(name);
     for (let attempt = 0; ; attempt++) {
       const previous = await storage.readJson(key, { withEtag: true });
       if (previous && !previous.etag) problem(503, "The object store did not supply a metadata version.");
-      const versions = new Map(previous?.value.versions.map(item => [item.version, item]));
+      const prior = previous ? registryBoxSchema.parse(previous.value) : null;
+      const versions = new Map(prior?.versions.map(item => [item.version, item]));
       candidate.versions.forEach(item => versions.set(item.version, item));
       const snapshot = { ...candidate, versions: [...versions.values()].sort((a, b) =>
-        b.releasedAt.localeCompare(a.releasedAt) || b.version.localeCompare(a.version, "en", { numeric: true })) };
+        (b.releasedAt ?? "").localeCompare(a.releasedAt ?? "") || b.version.localeCompare(a.version, "en", { numeric: true })) };
       try {
         await storage.writeJson(key, snapshot, { etag: previous?.etag ?? null });
         break;
       } catch (error) {
-        if (![409, 412].includes(error.$metadata?.httpStatusCode) || attempt >= 3) throw error;
+        const metadata = isRecord(error) ? error.$metadata : undefined;
+        const status = isRecord(metadata) ? metadata.httpStatusCode : undefined;
+        if ((status !== 409 && status !== 412) || attempt >= 3) throw error;
       }
     }
     await client.query("UPDATE boxes SET metadata_dirty=false WHERE name=$1", [name]);
     await client.query("UPDATE publication_state SET revision=revision+1 WHERE id=1");
   }
 
-  async function refreshMetadata(db, name) {
+  async function refreshMetadata(db: Database, name: string) {
     await db.transaction(async client => {
       await client.query("SELECT revision FROM publication_state WHERE id=1 FOR UPDATE");
       const { rows: [box] } = await client.query("SELECT metadata_dirty FROM boxes WHERE name=$1 FOR UPDATE", [name]);
-      if (!box?.metadata_dirty) return;
+      if (!box || !z.boolean().parse(box.metadata_dirty)) return;
       const candidate = await db.getBox(name, { client });
       if (candidate) await writeSnapshot(client, candidate);
       else await client.query("UPDATE boxes SET metadata_dirty=false WHERE name=$1", [name]);
     });
   }
 
-  async function editMetadata(db, name, edit) {
+  async function editMetadata<T>(db: Database, name: string, edit: (client: DatabaseClient) => Promise<{ value: T; refresh: boolean }>) {
     const result = await db.transaction(async client => {
       const box = await client.query("SELECT 1 FROM boxes WHERE name=$1 FOR UPDATE", [name]);
       if (!box.rowCount) problem(404, "Box not found.");
@@ -311,7 +372,7 @@ export function publishing({ database, storage, tar }) {
     return result.value;
   }
 
-  async function publish(db, name, version) {
+  async function publish(db: Database, name: string, version: string | null) {
     return db.transaction(async client => {
       await client.query("SELECT revision FROM publication_state WHERE id=1 FOR UPDATE");
       await client.query("SELECT 1 FROM boxes WHERE name=$1 FOR UPDATE", [name]);
@@ -322,7 +383,7 @@ export function publishing({ database, storage, tar }) {
       } else if (release.status !== "publishing") problem(409, "This release has no publication request.");
       const candidate = await db.getBox(name, { client, includingPublishing: version });
       const pending = candidate?.versions.find(item => item.version === version);
-      if (!pending?.artifacts.length) problem(409, "Upload and verify at least one variant before publishing.");
+      if (!candidate || !pending?.artifacts.length) problem(409, "Upload and verify at least one variant before publishing.");
       for (const artifact of pending.artifacts) {
         const stored = await storage.stat(artifactKey(artifact.sha256));
         if (!stored || stored.bytes !== artifact.bytes) problem(503, "A verified archive is not yet downloadable.");
@@ -331,13 +392,14 @@ export function publishing({ database, storage, tar }) {
       await writeSnapshot(client, candidate);
       await client.query("UPDATE variants SET pending_publication=false WHERE box_name=$1 AND version=$2 AND pending_publication", [name, version]);
       await client.query("UPDATE releases SET status='published' WHERE box_name=$1 AND version=$2", [name, version]);
-      return versionState({ ...release, status: "published", artifacts: pending.artifacts });
+      return versionState({ ...release, status: "published" }, pending.artifacts);
     });
   }
 
-  async function requestRelease(db, digest, name, version, { allowStockUploads = false } = {}) {
+  async function requestRelease(db: Database, digest: string, box: string | null, version: string | null, { allowStockUploads = false } = {}) {
+    const { name, namespace } = boxIdentity(box);
     await db.transaction(async client => {
-      await authorised(client, namespaceOf(name), digest);
+      await authorised(client, namespace, digest);
       const release = await releaseRow(client, name, version);
       if (release.status !== "draft") return;
       const identity = [name, version];
@@ -360,20 +422,29 @@ export function publishing({ database, storage, tar }) {
     const pending = await db.query(`SELECT r.box_name,r.version FROM releases r WHERE status='publishing'
       OR (status='published' AND EXISTS (SELECT 1 FROM variants v WHERE v.box_name=r.box_name AND v.version=r.version
         AND v.pending_publication)) ORDER BY released_at LIMIT 10`);
-    for (const { box_name: name, version } of pending.rows) {
-      try { await publish(db, name, version); } catch (error) { console.error("Publication retry failed:", error.message); }
+    for (const row of pending.rows) {
+      try {
+        const { box_name: name, version } = releaseIdentityRow.parse(row);
+        await publish(db, name, version);
+      } catch (error) {
+        console.error("Publication retry failed:", error instanceof Error ? error.message : error);
+      }
     }
     const dirty = await db.query("SELECT name FROM boxes WHERE metadata_dirty ORDER BY name LIMIT 10");
-    for (const { name } of dirty.rows) {
-      try { await refreshMetadata(db, name); } catch (error) { console.error("Metadata refresh failed:", error.message); }
+    for (const row of dirty.rows) {
+      try {
+        await refreshMetadata(db, z.string().parse(row.name));
+      } catch (error) {
+        console.error("Metadata refresh failed:", error instanceof Error ? error.message : error);
+      }
     }
     for (let count = 0; count < 20; count++) {
       const found = await db.transaction(async client => {
         const { rows } = await client.query(`SELECT * FROM upload_sessions WHERE cleaned_at IS NULL
           AND (status IN ('completed','abandoned') OR last_activity < ${activeSince})
           ORDER BY last_activity LIMIT 1 FOR UPDATE SKIP LOCKED`);
-        const stale = rows[0];
-        if (!stale) return false;
+        if (!rows[0]) return false;
+        const stale = staleUploadSessionRow.parse(rows[0]);
         const multipartIds = await storage.listMultipart(stale.staging_key);
         if (stale.upload_id) multipartIds.push(stale.upload_id);
         for (const id of new Set(multipartIds)) await storage.abortMultipart(stale.staging_key, id);
@@ -386,8 +457,9 @@ export function publishing({ database, storage, tar }) {
     }
   }
 
-  async function createBox(db, digest, { name, description }, { reuseExisting = false } = {}) {
-    const namespace = namespaceOf(name);
+  async function createBox(db: Database, digest: string, payload: Record<string, unknown>, { reuseExisting = false } = {}): Promise<{ status: number; value: PublishingBox }> {
+    const { name, namespace } = boxIdentity(payload.name);
+    const { description } = payload;
     if (typeof description !== "string" || !description.trim() || description.length > 250) problem(400, "Enter a description of up to 250 characters.");
     return db.transaction(async client => {
       await authorised(client, namespace, digest);
@@ -397,13 +469,15 @@ export function publishing({ database, storage, tar }) {
         ? (await client.query("SELECT name,description,created_at FROM boxes WHERE name=$1", [name])).rows
         : result.rows;
       if (!row) problem(409, "That box already exists.");
+      const created = boxRow.parse(row);
       return { status: result.rowCount ? 201 : 200,
-        value: { name: row.name, description: row.description, createdAt: row.created_at, versions: [] } };
+        value: { name: created.name, description: created.description, createdAt: created.created_at, versions: [] } };
     });
   }
 
-  async function createVersion(db, digest, name, { version, notes = "" }, { reuseExisting = false } = {}) {
-    const namespace = namespaceOf(name);
+  async function createVersion(db: Database, digest: string, box: string | null, payload: Record<string, unknown>, { reuseExisting = false } = {}) {
+    const { name, namespace } = boxIdentity(box);
+    const { version, notes = "" } = payload;
     if (typeof version !== "string" || !versionPattern.test(version)) problem(400, "Use a three-component numeric Vagrant version.");
     if (typeof notes !== "string" || notes.length > 2000) problem(400, "Release notes must be at most 2,000 characters.");
     return db.transaction(async client => {
@@ -416,11 +490,11 @@ export function publishing({ database, storage, tar }) {
         ? (await client.query("SELECT * FROM releases WHERE box_name=$1 AND version=$2", [name, version])).rows
         : rows;
       if (!row) problem(409, "That version already exists.");
-      return { status: rows.length ? 201 : 200, value: versionState(row) };
+      return { status: rows.length ? 201 : 200, value: versionState(releaseRowSchema.parse(row)) };
     });
   }
 
-  async function route(request, url, readJson, allowArchive) {
+  async function route(request: IncomingMessage, url: URL, readJson: ReadJson, allowArchive: AllowArchive) {
     const digest = bearerDigest(request);
     const db = await database();
     const { pathname, searchParams } = url;
@@ -453,7 +527,7 @@ export function publishing({ database, storage, tar }) {
     }
     problem(404, "Publishing route not found.");
   }
-  async function uploadStockArchive(db, grant, request, allowArchive) {
+  async function uploadStockArchive(db: Database, grant: VagrantUploadGrant, request: IncomingMessage, allowArchive: AllowArchive) {
     const { token_sha256: digest, box_name: name, version, provider, architecture, expected_sha256: sha256 } = grant;
     const bytes = Number(request.headers["content-length"]);
     // Even on a retry, verify the bytes Vagrant sends rather than trusting its declared checksum.
@@ -464,7 +538,7 @@ export function publishing({ database, storage, tar }) {
         // The stored digest identifies bytes that already passed archive verification.
         const hash = createHash("sha256");
         let received = 0;
-        for await (const chunk of request) {
+        for await (const chunk of archiveChunks(request)) {
           received += chunk.length;
           if (received > bytes) problem(422, "Box size does not match.");
           hash.update(chunk);
@@ -477,7 +551,7 @@ export function publishing({ database, storage, tar }) {
         let number = 1;
         let received = 0;
         let heartbeat = performance.now();
-        for await (const chunk of request) {
+        for await (const chunk of archiveChunks(request)) {
           // Slow connections can take longer than a lease to fill a storage part.
           if (performance.now() - heartbeat >= stockHeartbeatMs) {
             const renewed = await db.query(`UPDATE upload_sessions SET last_activity=clock_timestamp()
@@ -508,7 +582,7 @@ export function publishing({ database, storage, tar }) {
       throw error;
     }
     const { rows: [release] } = await db.query("SELECT status FROM releases WHERE box_name=$1 AND version=$2", [name, version]);
-    if (release && release.status !== "draft") await publish(db, name, version);
+    if (release && releaseStatus.parse(release.status) !== "draft") await publish(db, name, version);
   }
 
   const stockRoute = vagrantPublishing({

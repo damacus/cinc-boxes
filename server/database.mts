@@ -1,9 +1,60 @@
 import { readFile } from "node:fs/promises";
 import pg from "pg";
+import type { QueryResult } from "pg";
+import { z } from "zod/mini";
 
 const schema = await readFile(new URL("schema.sql", import.meta.url), "utf8");
 const schemaVersion = 3;
 const { Pool } = pg;
+
+export interface DatabaseClient {
+  query(text: string, params?: unknown[]): Promise<QueryResult<Record<string, unknown>>>;
+}
+
+interface CatalogueOptions {
+  query?: string | null;
+  providers?: string[] | null;
+  architecture?: string | null;
+  sort?: string;
+  page?: unknown;
+  limit?: unknown;
+}
+
+const storedArtifactSchema = z.looseObject({
+  provider: z.string(),
+  architecture: z.string(),
+  bytes: z.number(),
+  sha256: z.string(),
+  defaultArchitecture: z.optional(z.nullable(z.boolean())),
+});
+const registryArtifactSchema = z.extend(storedArtifactSchema, { path: z.string() });
+const registryReleaseSchema = z.looseObject({
+  version: z.string(),
+  notes: z.string(),
+  releasedAt: z.nullable(z.string()),
+  artifacts: z.array(registryArtifactSchema),
+});
+export const registryBoxSchema = z.looseObject({
+  name: z.string(),
+  description: z.string(),
+  versions: z.array(registryReleaseSchema),
+});
+export type RegistryBox = z.infer<typeof registryBoxSchema>;
+export type RegistryArtifact = z.infer<typeof registryArtifactSchema>;
+
+const boxRowSchema = z.object({
+  name: z.string(),
+  description: z.string(),
+  version: z.string(),
+  notes: z.string(),
+  released_at: z.nullable(z.date()),
+  artifacts: z.nullable(z.array(storedArtifactSchema)),
+});
+const catalogueTotalSchema = z.union([z.string(), z.number()]);
+const catalogueRowSchema = z.union([
+  z.extend(boxRowSchema, { total: catalogueTotalSchema }),
+  z.object({ name: z.null(), total: catalogueTotalSchema }),
+]);
 
 const catalogueQuery = `
   WITH matches AS MATERIALIZED (
@@ -80,7 +131,7 @@ const boxQuery = `
   ORDER BY release.released_at DESC NULLS LAST, string_to_array(release.version, '.')::integer[] DESC
 `;
 
-function releaseFromRow(row) {
+function releaseFromRow(row: z.infer<typeof boxRowSchema>): z.infer<typeof registryReleaseSchema> {
   return {
     version: row.version,
     notes: row.notes,
@@ -92,12 +143,16 @@ function releaseFromRow(row) {
   };
 }
 
-function checkedNumber(value, defaultValue, maximum) {
+function checkedNumber(value: unknown, defaultValue: number, maximum: number) {
   const number = Number(value);
   return Number.isSafeInteger(number) && number >= 1 ? Math.min(maximum, number) : defaultValue;
 }
 
-export async function openDatabase(connectionString) {
+function databaseErrorCode(error: Error) {
+  return "code" in error && typeof error.code === "string" && error.code ? error.code : error.name;
+}
+
+export async function openDatabase(connectionString: string | undefined) {
   if (!connectionString) throw new Error("A PostgreSQL connection string is required.");
   const options = {
     connectionString,
@@ -108,12 +163,12 @@ export async function openDatabase(connectionString) {
   };
   const pool = new Pool({ ...options, max: 4 });
   const cataloguePool = new Pool({ ...options, max: 2 });
-  cataloguePool.on("error", error => console.error("Idle catalogue connection closed", error.code || error.name));
-  pool.on("error", error => console.error("Idle PostgreSQL connection closed", error.code || error.name));
+  cataloguePool.on("error", error => console.error("Idle catalogue connection closed", databaseErrorCode(error)));
+  pool.on("error", error => console.error("Idle PostgreSQL connection closed", databaseErrorCode(error)));
 
-  async function runTransaction(operation) {
+  async function runTransaction<T>(operation: (client: DatabaseClient) => Promise<T>) {
     const client = await pool.connect();
-    let discard;
+    let discard: Error | boolean | undefined;
     try {
       await client.query("BEGIN");
       const result = await operation(client);
@@ -123,7 +178,7 @@ export async function openDatabase(connectionString) {
       try {
         await client.query("ROLLBACK");
       } catch (rollbackError) {
-        discard = rollbackError;
+        discard = rollbackError instanceof Error ? rollbackError : true;
       }
       throw error;
     } finally {
@@ -131,7 +186,7 @@ export async function openDatabase(connectionString) {
     }
   }
 
-  let initialization;
+  let initialization: Promise<void> | undefined;
   function ensureSchema() {
     initialization ??= runTransaction(async client => {
       await client.query("SELECT pg_advisory_xact_lock(634718216)");
@@ -147,40 +202,47 @@ export async function openDatabase(connectionString) {
     return initialization;
   }
 
-  async function query(text, params) {
+  async function query(text: string, params?: unknown[]) {
     await ensureSchema();
-    return pool.query(text, params);
+    return pool.query<Record<string, unknown>, unknown[]>(text, params);
   }
 
   return {
     query,
     close: () => Promise.all([pool.end(), cataloguePool.end()]),
-    async transaction(operation) {
+    async transaction<T>(operation: (client: DatabaseClient) => Promise<T>) {
       await ensureSchema();
       return runTransaction(operation);
     },
-    async catalogue({ query: search = "", providers = [], architecture = "", sort = "recent", page, limit } = {}) {
+    async catalogue({ query: search = "", providers = [], architecture = "", sort = "recent", page, limit }: CatalogueOptions = {}) {
       const selectedPage = checkedNumber(page, 1, 1000000);
       const selectedLimit = checkedNumber(limit, 25, 100);
       await ensureSchema();
-      const { rows } = await cataloguePool.query(catalogueQuery, [
+      const { rows } = await cataloguePool.query<Record<string, unknown>>(catalogueQuery, [
         search?.trim().toLowerCase() ?? "", providers ?? [], architecture ?? "", sort === "name" ? "name" : "recent",
         selectedLimit, (selectedPage - 1) * selectedLimit,
       ]);
+      const selection = rows.map(row => catalogueRowSchema.parse(row));
       return {
-        boxes: rows.filter(row => row.name !== null).map(row => ({
+        boxes: selection.filter(row => row.name !== null).map(row => ({
           name: row.name, description: row.description, versions: [releaseFromRow(row)],
         })),
-        total: Number(rows[0].total),
+        total: Number(selection[0].total),
         page: selectedPage,
         limit: selectedLimit,
       };
     },
-    async getBox(name, { client, includingPublishing = null } = {}) {
-      const params = [name, includingPublishing];
-      const { rows } = await (client ? client.query(boxQuery, params) : query(boxQuery, params));
-      if (!rows.length) return undefined;
-      return { name: rows[0].name, description: rows[0].description, versions: rows.map(releaseFromRow) };
+    async getBox(name: string, { client, includingPublishing = null }: {
+      client?: DatabaseClient;
+      includingPublishing?: string | null;
+    } = {}): Promise<RegistryBox | undefined> {
+      const { rows } = await (client?.query(boxQuery, [name, includingPublishing]) ?? query(boxQuery, [name, includingPublishing]));
+      const versions = rows.map(row => boxRowSchema.parse(row));
+      const [box] = versions;
+      if (!box) return undefined;
+      return { name: box.name, description: box.description, versions: versions.map(releaseFromRow) };
     },
   };
 }
+
+export type Database = Awaited<ReturnType<typeof openDatabase>>;

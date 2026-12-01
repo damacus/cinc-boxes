@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import test from "node:test";
-import { openDatabase } from "../../server/database.mjs";
+import { openDatabase } from "../../server/database.mts";
 
 const connectionString = process.env.BOX_TEST_DATABASE_URL;
 if (!connectionString) throw new Error("Set BOX_TEST_DATABASE_URL for registry integration tests.");

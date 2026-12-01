@@ -8,9 +8,10 @@ import { join } from "node:path";
 import { once } from "node:events";
 import { request } from "node:http";
 import { setTimeout as wait } from "node:timers/promises";
-import { openDatabase } from "../../server/database.mjs";
-import { createObjectStore } from "../../server/object-store.mjs";
-import { createRegistry } from "../../server/index.mjs";
+import { openDatabase } from "../../server/database.mts";
+import { createObjectStore } from "../../server/object-store.mts";
+import { createRegistry } from "../../server/index.mts";
+import { metadataKey } from "../../server/publishing.mts";
 import {
   catalogueSchema, decodeResponse, publishedBoxSchema, publishingBoxSchema, publishingBoxesSchema,
   publishingReleaseSchema, uploadSessionSchema,
@@ -173,6 +174,14 @@ test("a resumed upload publishes immutable bytes and Vagrant still sees them dur
   assert.deepEqual(await objectStore.listMultipart(`staging/${expiring.id}.box`), []);
   const replacement = await (await expect(await api(second, expiredRoute, "POST", parameters), 201)).json();
   assert.notEqual(replacement.id, expiring.id);
+
+  // Older published snapshots predate the explicit default-architecture field.
+  const key = metadataKey(name);
+  const stored = await objectStore.readJson(key);
+  for (const version of stored.versions) {
+    for (const artifact of version.artifacts) delete artifact.defaultArchitecture;
+  }
+  await objectStore.writeJson(key, stored);
 
   const unavailable = await start({ DATABASE_URL: "postgres://127.0.0.1:1/unavailable" });
   const metadata = await (await expect(await fetch(unavailable + metadataPath), 200)).json();
