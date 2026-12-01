@@ -5,11 +5,15 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build && node scripts/prepare-sites-build.mjs",
+    "build": "npm run build:client && node scripts/prepare-sites-build.mjs",
+    "build:client": "vite build",
     "preview": "vite preview",
-    "test:sites": "node --test tests/sites-worker.test.mjs",
+    "check": "find server scripts tests -name \"*.mjs\" -exec sh -c 'for file do node --check \"$file\" || exit; done' sh {} +",
+    "pretest": "npm run build",
     "test": "node --test tests/*.test.mjs",
-    "check": "for file in server/*.mjs scripts/*.mjs tests/*.mjs; do node --check \"$file\" || exit $?; done"
+    "test:sites": "node --test tests/sites-worker.test.mjs",
+    "verify": "npm run check && npm test && node --test tests/oci/*.test.mjs && bash scripts/test-registry.sh",
+    "acceptance": "node --test tests/acceptance/stock-publisher.test.mjs"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1181.0",

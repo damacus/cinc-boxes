@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import test from "node:test";
-import { openDatabase } from "../server/database.mjs";
+import { openDatabase } from "../../server/database.mjs";
 
-const connectionString = process.env.BOX_TEST_DATABASE_URL;
+const connectionString = process.env.BOX_TEST_DATABASE_URL || process.env.DATABASE_URL;
+if (!connectionString) throw new Error("Set BOX_TEST_DATABASE_URL for registry integration tests.");
 
-test("a new replica opens an up-to-date schema while another replica is writing", { skip: !connectionString }, async () => {
+test("a new replica opens an up-to-date schema while another replica is writing", async () => {
   const writer = await openDatabase(connectionString);
   const newcomer = await openDatabase(connectionString);
   try {
@@ -19,7 +20,7 @@ test("a new replica opens an up-to-date schema while another replica is writing"
   }
 });
 
-test("catalogue paginates published boxes and matches both facets on one variant", { skip: !connectionString }, async () => {
+test("catalogue paginates published boxes and matches both facets on one variant", async () => {
   const db = await openDatabase(connectionString);
   const namespace = `catalogue-${randomUUID()}`;
   const first = `${namespace}/alpine`;
@@ -85,7 +86,7 @@ test("catalogue paginates published boxes and matches both facets on one variant
   }
 });
 
-test("publication can build a transaction-local candidate without exposing it through public reads", { skip: !connectionString }, async () => {
+test("publication can build a transaction-local candidate without exposing it through public reads", async () => {
   const db = await openDatabase(connectionString);
   const namespace = `candidate-${randomUUID()}`;
   const name = `${namespace}/guest`;
@@ -124,7 +125,7 @@ test("publication can build a transaction-local candidate without exposing it th
   }
 });
 
-test("only one replica may commit an active upload session for a variant", { skip: !connectionString }, async () => {
+test("only one replica may commit an active upload session for a variant", async () => {
   const db = await openDatabase(connectionString);
   const replica = await openDatabase(connectionString);
   const namespace = `upload-${randomUUID()}`;

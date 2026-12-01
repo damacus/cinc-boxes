@@ -14,8 +14,8 @@ docker compose up
 
 Open [the local catalogue](http://127.0.0.1:4174). Compose builds the app,
 starts PostgreSQL and RustFS, and creates the development bucket automatically.
-The catalogue starts empty. Open [the documentation](http://127.0.0.1:4174/docs/)
-from the app's **Docs** link. [Local quickstart](docs/site/src/quickstart.md)
+The catalogue starts empty. The app's **Docs** link opens the published site.
+[Local quickstart](docs/site/src/quickstart.md)
 
 ## Documentation
 
@@ -26,19 +26,20 @@ from the app's **Docs** link. [Local quickstart](docs/site/src/quickstart.md)
 - [Deploy with Compose or Helm](docs/site/src/deploy.md)
 - [Architecture and decisions](docs/site/src/architecture.md)
 
-The documentation site uses Bridgetown and plain CSS. Build or preview it with
-Ruby 3.3 or later and Bundler:
+The documentation site uses Bridgetown and plain CSS. Use Ruby 3.3 or later,
+Bundler and Node.js 26 to build and verify it.
 
 ```sh
 cd docs/site
 bundle install
-bundle exec bridgetown build
+bundle exec ruby bin/build
 bundle exec ruby -run -e httpd output -b 127.0.0.1 -p 4000
 ```
 
 Open [the documentation preview](http://localhost:4000). For static hosting,
 publish the generated `docs/site/output/` directory. The site uses the
-[shared Cinc Bridgetown theme](themes/bridgetown_cinc_theme/README.md).
+[shared Cinc Bridgetown theme](docs/themes/bridgetown_cinc_theme/README.md).
+Set `DOCS_BASE_PATH=/cinc-boxes` when checking project-site URLs locally.
 
 ## Develop the registry
 
@@ -46,8 +47,30 @@ Run `npm ci`, then `npm run dev` for the UI. The dev server proxies registry
 requests to the Compose app on port 4174. Open `/?demo` on the dev server to
 see the example catalogue.
 
-Run `npm run check`, `npm run build` and `npm test`. For tests backed by real
-services, supply a disposable `BOX_TEST_DATABASE_URL` and RustFS settings with
-`BOX_TEST_S3=1`. Enable signed OCI checks with `BOX_TEST_OCI=1`, ORAS and Cosign 3.
+Use Node.js 26, Docker Compose, ORAS 1.4 and Cosign 3.1. Run `npm ci` and
+`npm run verify` to run the same suite as CI. This builds the client and Sites
+artifacts, runs the fast and signed OCI tests, then starts a disposable Compose
+project for the packaged registry, PostgreSQL and RustFS integration tests. The
+test project and its volumes are removed after the run. Use `npm test` for the
+fast suite, including the client and Sites build.
+
+## Verify a stock Bento publication
+
+Use a clean Bento checkout, Ruby with Bento’s runtime gems, stock Vagrant,
+Git and Docker Compose. Supply an existing Ubuntu 24.04 ARM64 Parallels box.
+
+```sh
+BOX_ACCEPTANCE_BENTO=/path/to/bento \
+BOX_ACCEPTANCE_ARCHIVE=/path/to/ubuntu-24.04-parallels-arm64.box \
+npm run acceptance
+```
+
+The test publishes with Bento to a disposable local registry, then uses a
+fresh Vagrant home to download the box and verify its SHA-256 checksum. Set
+`BOX_ACCEPTANCE_BOOT=1` on an ARM64 Mac with Parallels and the
+`vagrant-parallels` plugin to boot the guest and check its OS and architecture.
+If Vagrant cannot reach an IPv6-only guest, set
+`BOX_ACCEPTANCE_PARALLELS_SSH_INTERFACE` to the host interface on the Parallels
+network.
 
 [License](LICENSE)

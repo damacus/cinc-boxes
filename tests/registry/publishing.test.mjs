@@ -8,15 +8,15 @@ import { join } from "node:path";
 import { once } from "node:events";
 import { request } from "node:http";
 import { setTimeout as wait } from "node:timers/promises";
-import { openDatabase } from "../server/database.mjs";
-import { createObjectStore } from "../server/object-store.mjs";
-import { createRegistry } from "../server/index.mjs";
+import { openDatabase } from "../../server/database.mjs";
+import { createObjectStore } from "../../server/object-store.mjs";
+import { createRegistry } from "../../server/index.mjs";
 
-const database = process.env.BOX_TEST_DATABASE_URL;
-const skip = !database || !process.env.BOX_S3_BUCKET;
+const database = process.env.BOX_TEST_DATABASE_URL || process.env.DATABASE_URL;
+if (!database) throw new Error("Set BOX_TEST_DATABASE_URL for publishing integration tests.");
 const digest = value => createHash("sha256").update(value).digest("hex");
 
-test("a resumed upload publishes immutable bytes and Vagrant still sees them during database failure", { skip }, async t => {
+test("a resumed upload publishes immutable bytes and Vagrant still sees them during database failure", async t => {
   const working = mkdtempSync(join(tmpdir(), "cinc-box-test-"));
   const token = randomUUID();
   const env = { ...process.env, DATABASE_URL: database, BOX_S3_PREFIX: `http-test-${randomUUID()}`,
@@ -176,7 +176,7 @@ test("a resumed upload publishes immutable bytes and Vagrant still sees them dur
   assert.equal(page.boxes[0].name, name);
 });
 
-test("stock publishing can append an architecture, retry an upload and preserve immutable bytes", { skip }, async t => {
+test("stock publishing can append an architecture, retry an upload and preserve immutable bytes", async t => {
   const token = randomUUID();
   const namespace = `stock-${randomUUID()}`;
   const name = `${namespace}/fixture`;

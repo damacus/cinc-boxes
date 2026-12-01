@@ -1,20 +1,21 @@
 name: Documentation site
 
 on:
+  pull_request:
+    branches: [main]
+    paths:
+      - docs/**
   push:
     branches: [main]
     paths:
-      - .github/workflows/pages.yaml
-      - docs/site/**
-      - docs/adr/**
-      - themes/bridgetown_cinc_theme/**
+      - docs/**
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: github-pages
+  group: github-pages-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -29,24 +30,27 @@ jobs:
           persist-credentials: false
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6
         id: pages
+        if: github.event_name != 'pull_request'
       - uses: ruby/setup-ruby@13841a643d859a0b8166ebb0211afbf488121be4 # v1
         with:
           ruby-version: '3.4'
           bundler-cache: true
           working-directory: docs/site
-      - name: Build Bridgetown site
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '26'
+      - name: Build and verify Bridgetown
         working-directory: docs/site
         env:
-          BRIDGETOWN_ENV: production
-          PAGES_BASE_PATH: ${{ steps.pages.outputs.base_path }}
-        run: |
-          ruby -ryaml -e 'puts YAML.dump("base_path" => ENV.fetch("PAGES_BASE_PATH"))' > "${RUNNER_TEMP}/pages.config.yml"
-          bundle exec bridgetown build --config "bridgetown.config.yml,${RUNNER_TEMP}/pages.config.yml"
+          DOCS_BASE_PATH: ${{ github.event_name == 'pull_request' && format('/{0}', github.event.repository.name) || steps.pages.outputs.base_path }}
+        run: bundle exec ruby bin/build
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         with:
           path: docs/site/output
 
   deploy:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-latest
     permissions:
