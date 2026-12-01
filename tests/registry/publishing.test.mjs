@@ -12,7 +12,7 @@ import { openDatabase } from "../../server/database.mjs";
 import { createObjectStore } from "../../server/object-store.mjs";
 import { createRegistry } from "../../server/index.mjs";
 
-const database = process.env.BOX_TEST_DATABASE_URL || process.env.DATABASE_URL;
+const database = process.env.BOX_TEST_DATABASE_URL;
 if (!database) throw new Error("Set BOX_TEST_DATABASE_URL for publishing integration tests.");
 const digest = value => createHash("sha256").update(value).digest("hex");
 

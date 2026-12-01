@@ -62,3 +62,17 @@ jobs:
     steps:
       - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5
         id: deployment
+      - name: Verify public documentation routes
+        env:
+          PAGES_URL: ${{ steps.deployment.outputs.page_url }}
+        run: |
+          base="${PAGES_URL%/}"
+          test -n "$base"
+          for path in '' quickstart/ assets/cinc/theme.css; do
+            status=$(curl --fail --silent --show-error --retry 5 --retry-all-errors \
+              --max-time 15 --output /dev/null --write-out '%{http_code}' "$base/$path")
+            if [ "$status" != 200 ]; then
+              printf 'Expected HTTP 200 for %s, got %s\n' "$base/$path" "$status" >&2
+              exit 1
+            fi
+          done

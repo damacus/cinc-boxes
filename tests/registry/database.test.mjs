@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import test from "node:test";
 import { openDatabase } from "../../server/database.mjs";
 
-const connectionString = process.env.BOX_TEST_DATABASE_URL || process.env.DATABASE_URL;
+const connectionString = process.env.BOX_TEST_DATABASE_URL;
 if (!connectionString) throw new Error("Set BOX_TEST_DATABASE_URL for registry integration tests.");
 
 test("a new replica opens an up-to-date schema while another replica is writing", async () => {

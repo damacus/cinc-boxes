@@ -28,4 +28,5 @@ trap 'exit 143' TERM
 # The in-process test registries use their own object prefixes. Stop the
 # assembled registry so its maintenance loop cannot touch their database rows.
 "${compose[@]}" stop registry
-"${compose[@]}" run --rm --no-deps -v "$PWD/tests:/app/tests:ro" registry node --test --test-concurrency=1 'tests/registry/*.test.mjs'
+"${compose[@]}" run --rm --no-deps -v "$PWD/tests:/app/tests:ro" registry \
+  sh -ec 'export BOX_TEST_DATABASE_URL="$DATABASE_URL"; exec node --test --test-concurrency=1 "tests/registry/*.test.mjs"'
