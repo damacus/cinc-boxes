@@ -2,7 +2,7 @@ FROM node:26-bookworm-slim AS build
 WORKDIR /app
 COPY package.json package-lock.json .npmrc ./
 RUN npm ci
-COPY index.html vite.config.mjs ./
+COPY index.html tsconfig.json vite.config.mjs ./
 COPY public ./public
 COPY src ./src
 RUN npm run build:client && npm prune --omit=dev --ignore-scripts
