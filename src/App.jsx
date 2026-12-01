@@ -162,7 +162,7 @@ function Catalogue({ demo }) {
   const clear = () => { setProviders([]); setArchitecture(""); setSort("recent"); setQuery(""); setPage(1); setPopover(""); };
   const active = Boolean(selectedProviders.length || architecture || query || sort !== "recent");
   return <section className="catalogue">
-    <h1>Discover Vagrant boxes</h1>
+    <h1>Discover boxes</h1>
     <div className="toolbar" ref={controls}>
       <label className="search"><Search size={24} /><input type="search" aria-label="Search boxes" maxLength={maxSearchLength}
         placeholder="Search by namespace/name (e.g. bento/ubuntu-24.04)" value={query} onChange={event => change(setQuery, event.target.value)} /></label>
