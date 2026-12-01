@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { copyFile, cp, mkdir, mkdtemp, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, cp, mkdir, mkdtemp, realpath, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -163,7 +163,11 @@ async function checksum(path) {
 
 async function copyProviderPlugin(target) {
   const source = process.env.VAGRANT_HOME || join(homedir(), ".vagrant.d");
-  await copyFile(join(source, "plugins.json"), join(target, "plugins.json"));
+  const configuration = JSON.parse(await readFile(join(source, "plugins.json"), "utf8"));
+  const parallels = configuration.installed?.["vagrant-parallels"];
+  assert.ok(parallels, "Install vagrant-parallels in your Vagrant home before running the boot check");
+  configuration.installed = { "vagrant-parallels": parallels };
+  await writeFile(join(target, "plugins.json"), JSON.stringify(configuration));
   await cp(join(source, "gems"), join(target, "gems"), { recursive: true });
 }
 
