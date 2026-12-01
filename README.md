@@ -49,6 +49,10 @@ Run `npm ci`, then `npm run dev` for the UI. The dev server proxies registry
 requests to the Compose app on port 4174. Open `/?demo` on the dev server to
 see the example catalogue.
 
+Run `npm run typecheck` to check the strict TypeScript client and its shared
+helpers. Verification also rejects explicit `any`, unsafe uses of untyped
+values, and TypeScript suppression comments in that code.
+
 Use Node.js 26, Docker Compose, ORAS 1.4 and Cosign 3.1. Run `npm ci` and
 `npm run verify` to run the same suite as CI. This builds the client and Sites
 artifacts, runs the fast and signed OCI tests, then starts a disposable Compose

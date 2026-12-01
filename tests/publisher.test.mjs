@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { uploadArchive } from "../src/publisher.js";
+import { uploadArchive } from "../src/publisher.ts";
 
 test("an interrupted upload verifies the same file and only sends missing parts on retry", async context => {
   const parts = new Map([[1, 4]]);
@@ -72,4 +72,17 @@ test("a resumed finalisation retries verification without sending the archive pa
   });
   await uploadArchive("fixture", identity, selected, () => {});
   assert.deepEqual(requests, ["POST /api/publish/uploads", "POST /api/publish/uploads/fixture-id/complete"]);
+});
+
+test("a malformed upload session is rejected before sending any parts", async context => {
+  const archive = new File(["box"], "example.box");
+  const fetch = context.mock.method(globalThis, "fetch", async () =>
+    Response.json({ id: "fixture-id", state: "open", partSize: 4, parts: [{ partNumber: "1", bytes: 4 }] }),
+  );
+  await assert.rejects(
+    uploadArchive("fixture", { box: "bento/ubuntu-24.04", version: "1.0.0" },
+      { provider: "parallels", architecture: "arm64", file: archive }, () => {}),
+    /invalid upload session/,
+  );
+  assert.equal(fetch.mock.callCount(), 1);
 });

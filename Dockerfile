@@ -16,7 +16,7 @@ COPY --from=build /app/dist/client ./dist/client
 COPY --from=build /app/node_modules ./node_modules
 COPY package.json ./
 COPY server ./server
-COPY src/catalog.js src/docs.js ./src/
+COPY src/catalog.ts src/docs.ts ./src/
 USER node
 ENV NODE_ENV=production BOX_BIND=0.0.0.0 BOX_PORT=4174
 EXPOSE 4174

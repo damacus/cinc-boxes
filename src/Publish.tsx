@@ -1,38 +1,43 @@
 import React, { useState } from "react";
 import { ArrowLeft, Upload } from "lucide-react";
-import { architectures, boxPath, providers } from "./catalog.js";
+import { architectures, boxPath, providers } from "./catalog.ts";
 
-import { publishRequest, uploadArchive } from "./publisher.js";
+import { decodeResponse, publishingBoxSchema, publishingBoxesSchema, publishingReleaseSchema } from "./api.ts";
+import type { PublishingBox, PublishingRelease } from "./api.ts";
+import type { UploadProgress } from "./publisher.ts";
+import { publishRequest, uploadArchive } from "./publisher.ts";
 
-function releaseState(version) {
+function releaseState(version: PublishingRelease) {
   return version?.state || (version?.releasedAt ? "published" : "draft");
 }
 
 const stateLabel = { draft: "Draft", publishing: "Publishing", published: "Published" };
 
+const invalidResponse = "The publisher returned an invalid response.";
+
 export function Publish() {
   const [token, setToken] = useState("");
-  const [boxes, setBoxes] = useState(null);
+  const [boxes, setBoxes] = useState<PublishingBox[] | null>(null);
   const [name, setName] = useState("");
   const [number, setNumber] = useState("");
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
-  const [progress, setProgress] = useState(null);
+  const [progress, setProgress] = useState<string | null>(null);
   const box = boxes?.find(entry => entry.name === name);
   const version = box?.versions.find(entry => entry.version === number);
   const state = version && releaseState(version);
   const params = { box: name, version: number };
 
-  async function act(action, message) {
+  async function act(action: () => Promise<string | void>, message?: string) {
     setBusy(true);
     setError("");
     setStatus("");
     try {
       const outcome = await action();
-      setStatus(outcome || message);
+      setStatus(outcome || message || "");
     } catch (failure) {
-      setError(failure.message);
+      setError(failure instanceof Error ? failure.message : "Publishing request failed. Try again.");
     } finally {
       setBusy(false);
       setProgress(null);
@@ -40,7 +45,7 @@ export function Publish() {
   }
 
   async function refresh() {
-    setBoxes(await publishRequest(token));
+    setBoxes(decodeResponse(publishingBoxesSchema, await publishRequest(token), invalidResponse));
   }
 
   return <section className="interior publishing">
@@ -59,8 +64,8 @@ export function Publish() {
           event.preventDefault();
           const payload = Object.fromEntries(new FormData(event.currentTarget));
           act(async () => {
-            const created = await publishRequest(token, "POST", "boxes", {}, payload);
-            setBoxes(entries => [...entries, created]);
+            const created = decodeResponse(publishingBoxSchema, await publishRequest(token, "POST", "boxes", {}, payload), invalidResponse);
+            setBoxes(entries => [...(entries ?? []), created]);
             setName(created.name);
             setNumber("");
           }, "Box created.");
@@ -77,14 +82,14 @@ export function Publish() {
             event.preventDefault();
             const payload = Object.fromEntries(new FormData(event.currentTarget));
             act(async () => {
-              const created = await publishRequest(token, "POST", "versions", { box: name }, payload);
+              const created = decodeResponse(publishingReleaseSchema, await publishRequest(token, "POST", "versions", { box: name }, payload), invalidResponse);
               setNumber(created.version);
               await refresh();
             }, "Draft version created.");
           }}>
             <h2>New version</h2>
             <label>Version<input name="version" placeholder="1.0.0" pattern="[0-9]+\.[0-9]+\.[0-9]+" required /></label>
-            <label>Release notes<textarea name="notes" rows="3" maxLength={2000} /></label>
+            <label>Release notes<textarea name="notes" rows={3} maxLength={2000} /></label>
             <button className="primary" disabled={busy}>Create draft</button>
           </form>}
         </div>
@@ -100,10 +105,10 @@ export function Publish() {
               event.preventDefault();
               const form = event.currentTarget;
               const { provider, architecture, file } = Object.fromEntries(new FormData(form));
-              if (!file.name.endsWith(".box") || !file.size) { setError("Choose a non-empty .box archive."); return; }
+              if (!(file instanceof File) || !file.name.endsWith(".box") || !file.size || typeof provider !== "string" || typeof architecture !== "string") { setError("Choose a non-empty .box archive."); return; }
               act(async () => {
-                let lastMessage;
-                const onProgress = (label, bytes) => {
+                let lastMessage: string | undefined;
+                const onProgress: UploadProgress = (label, bytes) => {
                   const percent = bytes === null ? null : Math.floor(bytes / file.size * 100);
                   const message = percent === null ? label : `${label} · ${percent}%`;
                   if (message !== lastMessage) {
@@ -125,9 +130,9 @@ export function Publish() {
             </form>}
             {state === "publishing" && <p role="status">Publishing is in progress. Retry to finish the release.</p>}
             <button className="primary release" disabled={busy || version.artifacts.length === 0} onClick={() => act(async () => {
-              let release;
+              let release: PublishingRelease;
               try {
-                release = await publishRequest(token, "POST", "release", params);
+                release = decodeResponse(publishingReleaseSchema, await publishRequest(token, "POST", "release", params), invalidResponse);
               } catch (failure) {
                 await refresh().catch(() => {});
                 throw failure;
