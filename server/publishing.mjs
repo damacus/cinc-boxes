@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { vagrantPublishing } from "./vagrant-publishing.mjs";
-import { architectures, providers } from "../src/catalog.js";
+import { architectures, providers } from "../src/catalog.ts";
 import { inspectArchive, problem } from "./archives.mjs";
 
 const identifier = /^[a-z0-9][a-z0-9._-]{0,79}$/;

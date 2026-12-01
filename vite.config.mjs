@@ -15,7 +15,7 @@ export default defineConfig({
       ["/api", "/metadata", "/artifacts"].map(path => [path, process.env.BOX_API_TARGET || "http://127.0.0.1:4174"]),
     ),
     warmup: {
-      clientFiles: ["./src/main.jsx"],
+      clientFiles: ["./src/main.tsx"],
     },
   },
   plugins: [react()],

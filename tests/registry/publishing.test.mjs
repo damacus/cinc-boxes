@@ -11,6 +11,10 @@ import { setTimeout as wait } from "node:timers/promises";
 import { openDatabase } from "../../server/database.mjs";
 import { createObjectStore } from "../../server/object-store.mjs";
 import { createRegistry } from "../../server/index.mjs";
+import {
+  catalogueSchema, decodeResponse, publishedBoxSchema, publishingBoxSchema, publishingBoxesSchema,
+  publishingReleaseSchema, uploadSessionSchema,
+} from "../../src/api.ts";
 
 const database = process.env.BOX_TEST_DATABASE_URL;
 if (!database) throw new Error("Set BOX_TEST_DATABASE_URL for publishing integration tests.");
@@ -55,15 +59,20 @@ test("a resumed upload publishes immutable bytes and Vagrant still sees them dur
   const release = new URLSearchParams({ box: name, version: "1.0.0" });
   const protectedPath = "/api/publish/boxes";
   await expect(await api(first, protectedPath, "POST", { name, description: "Smoke fixture" }, "invalid"), 403);
-  await expect(await api(first, protectedPath, "POST", { name, description: "Smoke fixture" }), 201);
-  await expect(await api(first, `/api/publish/versions?${box}`, "POST", { version: "1.0.0" }), 201);
+  const newBox = await expect(await api(first, protectedPath, "POST", { name, description: "Smoke fixture" }), 201);
+  assert.equal(decodeResponse(publishingBoxSchema, await newBox.json(), "Box creation response does not match the client contract").name, name);
+  const draft = await expect(await api(first, `/api/publish/versions?${box}`, "POST", { version: "1.0.0" }), 201);
+  assert.equal(decodeResponse(publishingReleaseSchema, await draft.json(), "Draft response does not match the client contract").state, "draft");
   const metadataPath = `/api/v2/vagrant/${name}`;
   await expect(await fetch(first + metadataPath), 404);
 
   const parameters = { provider: "parallels", architecture: "arm64", bytes: archive.length, sha256: checksum };
   const startUpload = `/api/publish/uploads?${release}`;
   await expect(await api(first, startUpload, "POST", { ...parameters, sha256: undefined }), 400);
-  const created = await (await expect(await api(first, startUpload, "POST", parameters), 201)).json();
+  const created = decodeResponse(uploadSessionSchema,
+    await (await expect(await api(first, startUpload, "POST", parameters), 201)).json(),
+    "Upload session does not match the client contract");
+  assert.equal(created.state, "open");
   const upload = `/api/publish/uploads/${created.id}`;
   // Give the stock fixture its own digest so the resumed browser upload
   // must promote its own archive instead of finding an existing object.
@@ -127,7 +136,9 @@ test("a resumed upload publishes immutable bytes and Vagrant still sees them dur
   await expect(await api(first, `${upload}/complete`, "POST"), 200);
   await expect(await api(first, startUpload, "POST", { ...parameters, sha256: "a".repeat(64) }), 409);
   await expect(await fetch(`${first}/artifacts/${checksum}.box`), 404);
-  await expect(await api(second, `/api/publish/release?${release}`, "POST"), 200);
+  const publication = await expect(await api(second, `/api/publish/release?${release}`, "POST"), 200);
+  assert.equal(decodeResponse(publishingReleaseSchema, await publication.json(),
+    "Publication response does not match the client contract").state, "published");
 
   const newer = new URLSearchParams({ box: name, version: "1.0.1" });
   await expect(await api(first, `/api/publish/versions?${box}`, "POST", { version: "1.0.1" }), 201);
@@ -138,7 +149,9 @@ test("a resumed upload publishes immutable bytes and Vagrant still sees them dur
   await expect(await api(second, `${newUpload}/complete`, "POST"), 200);
   const failedStorage = await start({ BOX_S3_ENDPOINT: "http://127.0.0.1:1" });
   await expect(await api(failedStorage, `/api/publish/release?${newer}`, "POST"), 503);
-  const pending = (await (await api(first, protectedPath)).json()).find(item => item.name === name);
+  const managed = decodeResponse(publishingBoxesSchema, await (await api(first, protectedPath)).json(),
+    "Managed boxes do not match the client contract");
+  const pending = managed.find(item => item.name === name);
   assert.equal(pending.versions.find(version => version.version === "1.0.1").state, "publishing");
   const lastPublished = await (await expect(await fetch(second + metadataPath), 200)).json();
   assert.deepEqual(lastPublished.versions.map(version => version.version), ["1.0.0"]);
@@ -171,9 +184,13 @@ test("a resumed upload publishes immutable bytes and Vagrant still sees them dur
   assert.equal(digest(Buffer.from(await (await fetch(file)).arrayBuffer())), checksum);
 
   const params = new URLSearchParams({ q: name, provider: "parallels", arch: "arm64", limit: "1" });
-  const page = await (await expect(await fetch(`${first}/api/catalogue?${params}`), 200)).json();
+  const catalogue = await expect(await fetch(`${first}/api/catalogue?${params}`), 200);
+  const page = decodeResponse(catalogueSchema, await catalogue.json(), "Catalogue does not match the client contract");
   assert.equal(page.total, 1);
   assert.equal(page.boxes[0].name, name);
+  const details = await expect(await fetch(`${first}/api/catalogue/${name}`), 200);
+  assert.deepEqual(decodeResponse(publishedBoxSchema, await details.json(),
+    "Box detail does not match the client contract").versions.map(version => version.version), ["1.0.1", "1.0.0"]);
 });
 
 async function stockFixture(t, options) {

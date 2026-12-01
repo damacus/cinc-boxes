@@ -1,38 +1,51 @@
 import React, { useEffect, useRef, useState } from "react";
 import { ArrowLeft, ArrowUpDown, Box, Check, ChevronDown, Copy, Cpu, Download, Layers3, Search, X } from "lucide-react";
-import { architectures, boxPath, catalogueRows, examples, formatDate, kitchenSupport, providers } from "./catalog.js";
-import { Publish } from "./Publish.jsx";
-import { publishedDocs } from "./docs.js";
+import { architectures, boxPath, catalogueRows, examples, formatDate, kitchenSupport, providers } from "./catalog.ts";
+import { Publish } from "./Publish.tsx";
+import type { Dispatch, MouseEvent, ReactNode, SetStateAction } from "react";
+import type { LucideIcon } from "lucide-react";
+import type { z } from "zod/mini";
+import { catalogueSchema, decodeResponse, publishedBoxSchema } from "./api.ts";
+import type { PublishedBox } from "./api.ts";
+import type { CatalogueSort } from "./catalog.ts";
+import { publishedDocs } from "./docs.ts";
 
 const featuredProviders = ["virtualbox", "vmware_desktop", "parallels", "libvirt", "qemu"];
 const providerOptions = [...featuredProviders, ...Object.keys(providers).filter(provider => !featuredProviders.includes(provider))];
-const sortOptions = [["recent", "Recently released"], ["name", "Box name"]];
+const sortOptions: Record<CatalogueSort, string> = { recent: "Recently released", name: "Box name" };
+const sortKeys: CatalogueSort[] = ["recent", "name"];
 const pageSize = 20;
 const maxSearchLength = 200;
 
-function useCatalogueResource(url, delay = 0) {
+type Resource<T> = { url: string; attempt: number } & (
+  { data: T | null; failed?: false } | { failed: true; data?: never }
+);
+type FilterName = "provider" | "architecture" | "sort";
+
+function useCatalogueResource<T>(url: string | null, schema: z.ZodMiniType<T>, delay = 0) {
   const [attempt, retry] = useState(0);
-  const [result, setResult] = useState(null);
+  const [result, setResult] = useState<Resource<T> | null>(null);
 
   useEffect(() => {
     if (!url) return;
     const controller = new AbortController();
-    async function read() {
+    async function read(url: string) {
       try {
         const response = await fetch(url, { signal: controller.signal });
         if (!response.ok && response.status !== 404) throw new Error("Could not load boxes.");
-        const data = response.ok ? await response.json() : null;
+        const payload: unknown = response.ok ? await response.json() : null;
+        const data = response.ok ? decodeResponse(schema, payload, "Could not load boxes.") : null;
         if (!controller.signal.aborted) setResult({ url, attempt, data });
       } catch {
         if (!controller.signal.aborted) setResult({ url, attempt, failed: true });
       }
     }
-    const timer = setTimeout(read, delay);
+    const timer = setTimeout(() => void read(url), delay);
     return () => {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [url, delay, attempt]);
+  }, [url, schema, delay, attempt]);
 
   return {
     result: result?.url === url && result.attempt === attempt ? result : null,
@@ -64,12 +77,12 @@ export function App() {
   </>;
 }
 
-function BoxNotFound({ home }) {
+function BoxNotFound({ home }: { home: string }) {
   return <><h1>Box not found</h1><a href={home}>Back to catalogue</a></>;
 }
 
-function BoxPage({ path, demo, home }) {
-  const { result, retry } = useCatalogueResource(demo ? null : `/api/catalogue/${path}`);
+function BoxPage({ path, demo, home }: { path: string; demo: boolean; home: string }) {
+  const { result, retry } = useCatalogueResource(demo ? null : `/api/catalogue/${path}`, publishedBoxSchema);
   const example = demo && examples.find(box => boxPath(box.name) === path);
   if (!demo && !result) return <p role="status">Loading box…</p>;
   if (result?.failed) return <LoadError retry={retry}>The box could not load.</LoadError>;
@@ -77,35 +90,36 @@ function BoxPage({ path, demo, home }) {
   return box ? <Details box={box} home={home} /> : <BoxNotFound home={home} />;
 }
 
-function LoadError({ children, retry }) {
+function LoadError({ children, retry }: { children: ReactNode; retry: () => void }) {
   return <p className="catalogue-status" role="alert">{children} <button className="text-button" onClick={retry}>Try again</button></p>;
 }
 
-function Catalogue({ demo }) {
+function Catalogue({ demo }: { demo: boolean }) {
   const initial = new URLSearchParams(window.location.search);
   const [query, setQuery] = useState((initial.get("q") || "").slice(0, maxSearchLength));
   const [selectedProviders, setProviders] = useState(initial.getAll("provider").filter(value => Object.hasOwn(providers, value)));
-  const [architecture, setArchitecture] = useState(architectures.includes(initial.get("arch")) ? initial.get("arch") : "");
-  const [sort, setSort] = useState(initial.get("sort") === "name" ? "name" : "recent");
+  const requestedArchitecture = initial.get("arch") ?? "";
+  const [architecture, setArchitecture] = useState(architectures.includes(requestedArchitecture) ? requestedArchitecture : "");
+  const [sort, setSort] = useState<CatalogueSort>(initial.get("sort") === "name" ? "name" : "recent");
   const [page, setPage] = useState(() => {
     const requested = Number(initial.get("page"));
     return Number.isSafeInteger(requested) && requested > 0 && requested <= 100_000 ? requested : 1;
   });
-  const [popover, setPopover] = useState("");
-  const [pending, setPending] = useState([]);
+  const [popover, setPopover] = useState<FilterName | "">("");
+  const [pending, setPending] = useState<string[]>([]);
   const [providerQuery, setProviderQuery] = useState("");
-  const controls = useRef(null);
-  const trigger = useRef(null);
+  const controls = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
   const params = new URLSearchParams();
   if (query) params.set("q", query);
   selectedProviders.forEach(provider => params.append("provider", provider));
   if (architecture) params.set("arch", architecture);
   if (sort !== "recent") params.set("sort", sort);
-  if (page > 1) params.set("page", page);
+  if (page > 1) params.set("page", String(page));
   if (demo) params.set("demo", "");
   const search = params.toString();
-  params.set("limit", pageSize);
-  const { result, retry } = useCatalogueResource(demo ? null : `/api/catalogue?${params}`, 180);
+  params.set("limit", String(pageSize));
+  const { result, retry } = useCatalogueResource(demo ? null : `/api/catalogue?${params}`, catalogueSchema, 180);
   const demoRows = demo ? catalogueRows(examples, { query, selectedProviders, architecture, sort }) : [];
   const data = result?.data;
   const total = demo ? demoRows.length : data?.total ?? 0;
@@ -126,10 +140,10 @@ function Catalogue({ demo }) {
 
   useEffect(() => {
     if (!popover) return;
-    const dismiss = event => {
-      if (!controls.current.contains(event.target)) setPopover("");
+    const dismiss = (event: PointerEvent) => {
+      if (event.target instanceof Node && !controls.current?.contains(event.target)) setPopover("");
     };
-    const escape = event => {
+    const escape = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         setPopover("");
         trigger.current?.focus();
@@ -143,7 +157,7 @@ function Catalogue({ demo }) {
     };
   }, [popover]);
 
-  function toggle(name, event) {
+  function toggle(name: FilterName, event: MouseEvent<HTMLButtonElement>) {
     trigger.current = event.currentTarget;
     if (name === "provider" && popover !== name) {
       setPending(selectedProviders);
@@ -157,8 +171,11 @@ function Catalogue({ demo }) {
     trigger.current?.focus();
   }
 
-  const change = (setter, value) => { setter(value); setPage(1); };
-  const toggleProvider = provider => change(setProviders, values => toggleItem(values, provider));
+  function change<T>(setter: Dispatch<SetStateAction<T>>, value: SetStateAction<T>) {
+    setter(value);
+    setPage(1);
+  }
+  const toggleProvider = (provider: string) => change(setProviders, values => toggleItem(values, provider));
   const clear = () => { setProviders([]); setArchitecture(""); setSort("recent"); setQuery(""); setPage(1); setPopover(""); };
   const active = Boolean(selectedProviders.length || architecture || query || sort !== "recent");
   return <section className="catalogue">
@@ -189,16 +206,16 @@ function Catalogue({ demo }) {
         </div>}
       </div>
       <div className="filter">
-        <FilterButton name="sort" icon={ArrowUpDown} open={popover} onClick={toggle}>Sort: {sortOptions.find(([key]) => key === sort)[1]}</FilterButton>
+        <FilterButton name="sort" icon={ArrowUpDown} open={popover} onClick={toggle}>Sort: {sortOptions[sort]}</FilterButton>
         {popover === "sort" && <div id="sort-panel" className="popover simple-panel">
-          {sortOptions.map(([key, label]) => <button className="menu-item" key={key} onClick={() => { change(setSort, key); close(); }}>{label}{sort === key && <Check size={16} />}</button>)}
+          {sortKeys.map(key => <button className="menu-item" key={key} onClick={() => { change(setSort, key); close(); }}>{sortOptions[key]}{sort === key && <Check size={16} />}</button>)}
         </div>}
       </div>
     </div>
 
     <div className="active-filters">
       {selectedProviders.map(key => <button key={key} className="active-pill" onClick={() => toggleProvider(key)} aria-label={`Remove provider ${providers[key]}`}>Provider: {providers[key]} <X size={15} /></button>)}
-      {architecture && <button className="active-pill" onClick={() => change(setArchitecture, "")}>Architecture: {architecture} <X size={15} /></button>}
+      {architecture && <button className="active-pill" onClick={() => change<string>(setArchitecture, "")}>Architecture: {architecture} <X size={15} /></button>}
       {!!active && <button className="text-button clear-all" onClick={clear}>Clear all</button>}
     </div>
     {loading ? <p className="catalogue-status" role="status">Loading boxes…</p>
@@ -225,11 +242,17 @@ function Catalogue({ demo }) {
   </section>;
 }
 
-function toRow(box) {
+function toRow(box: PublishedBox) {
   return { box, release: box.versions[0], artifacts: box.versions.flatMap(version => version.artifacts) };
 }
 
-function FilterButton({ name, icon: Icon, open, onClick, children }) {
+function FilterButton({ name, icon: Icon, open, onClick, children }: {
+  name: FilterName;
+  icon: LucideIcon;
+  open: FilterName | "";
+  onClick: (name: FilterName, event: MouseEvent<HTMLButtonElement>) => void;
+  children: ReactNode;
+}) {
   const expanded = open === name;
   return <button className={`filter-button ${expanded ? "expanded" : ""}`} aria-expanded={expanded}
     aria-controls={expanded ? `${name}-panel` : undefined} onClick={event => onClick(name, event)}>
@@ -237,13 +260,13 @@ function FilterButton({ name, icon: Icon, open, onClick, children }) {
   </button>;
 }
 
-function toggleItem(values, item) {
+function toggleItem<T>(values: T[], item: T) {
   return values.includes(item) ? values.filter(value => value !== item) : [...values, item];
 }
 
-function Details({ box, home }) {
+function Details({ box, home }: { box: PublishedBox; home: string }) {
   const [selected, setSelected] = useState(box.versions[0].version);
-  const release = box.versions.find(version => version.version === selected);
+  const release = box.versions.find(version => version.version === selected) ?? box.versions[0];
   const [selectedArtifact, setSelectedArtifact] = useState("");
   const artifact = release.artifacts.find(item => `${item.provider}/${item.architecture}` === selectedArtifact) || release.artifacts[0];
   const metadataUrl = `${window.location.origin}/metadata/${boxPath(box.name)}.json`;
@@ -270,7 +293,7 @@ function Details({ box, home }) {
           })}
         </div>
       </section>
-      {!box.example && <aside className="usage">
+      {!box.example && artifact && <aside className="usage">
         <h2>Use this box</h2>
         <p className="muted">{providers[artifact.provider]} · {artifact.architecture}</p>
         <h3>Vagrant</h3>
@@ -282,7 +305,7 @@ function Details({ box, home }) {
   </section>;
 }
 
-function CodeBlock({ text }) {
+function CodeBlock({ text }: { text: string }) {
   const [status, setStatus] = useState("");
   return <div className="code-block"><pre>{text}</pre><button className="icon-button" aria-label="Copy command" onClick={async () => {
     try { await navigator.clipboard.writeText(text); setStatus("Copied"); } catch { setStatus("Select the text to copy it."); }
