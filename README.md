@@ -4,6 +4,8 @@ Cinc Boxes is an independent registry for versioned Vagrant box archives.
 Browse releases by provider and architecture, use them from Vagrant or Test
 Kitchen, and publish original `.box` files under a verified namespace.
 
+![Cinc Boxes demo catalogue showing search, provider and architecture filters, and example Bento releases.](docs/site/src/assets/catalogue.png)
+
 ## Run locally
 
 From this checkout, run:
