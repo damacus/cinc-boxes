@@ -1,6 +1,6 @@
 # Cinc Boxes
 
-Cinc Boxes is an independent registry for versioned Vagrant box archives.
+Cinc Boxes is an independent registry for versioned box archives.
 Browse releases by provider and architecture, use them from Vagrant or Test
 Kitchen, and publish original `.box` files under a verified namespace.
 
