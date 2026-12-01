@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { ArrowLeft, ArrowUpDown, Box, Check, ChevronDown, Copy, Cpu, Download, Layers3, Search, X } from "lucide-react";
 import { architectures, boxPath, catalogueRows, examples, formatDate, kitchenSupport, providers } from "./catalog.js";
 import { Publish } from "./Publish.jsx";
+import { publishedDocs } from "./docs.js";
 
 const featuredProviders = ["virtualbox", "vmware_desktop", "parallels", "libvirt", "qemu"];
 const providerOptions = [...featuredProviders, ...Object.keys(providers).filter(provider => !featuredProviders.includes(provider))];
@@ -50,7 +51,7 @@ export function App() {
       <a className="wordmark" href="https://cinc.sh/"><img src="/cinc.png" alt="" /><span>Cinc</span></a>
       <a className="site-title" href={home}>Cinc Boxes</a>
       <nav aria-label="Main navigation">
-        <a href={import.meta.env.VITE_BOX_DOCS_URL || "https://cinc.sh/docs/test-kitchen/"}>Docs</a>
+        <a href={import.meta.env.VITE_BOX_DOCS_URL || publishedDocs}>Docs</a>
         <a href="/publish" aria-current={path === "/publish" ? "page" : undefined}>Publish</a>
       </nav>
     </header>

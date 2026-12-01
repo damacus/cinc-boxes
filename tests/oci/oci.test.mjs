@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 const exec = promisify(execFile);
-const cli = fileURLToPath(new URL("../scripts/import-oci.mjs", import.meta.url));
+const cli = fileURLToPath(new URL("../../scripts/import-oci.mjs", import.meta.url));
 const fixtureMediaType = "application/vnd.cinc.vagrant.box.v1";
 const predicateType = "https://cinc.sh/attestations/vagrant-box/v1";
 const token = "anonymous-disposable-test-token";
@@ -44,7 +44,7 @@ async function writeAttestation(root, manifestDigest, predicate, { wrongKey = fa
   return sha256(spki);
 }
 
-test("OCI layout ingestion verifies the pinned manifest and signed identity before streaming the original box to the common importer", { skip: !process.env.BOX_TEST_OCI }, async t => {
+test("OCI layout ingestion verifies the pinned manifest and signed identity before streaming the original box to the common importer", async t => {
   const root = await mkdtemp(join(tmpdir(), "cinc-boxes-oci-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   await writeFile(join(root, "guest.box"), box);

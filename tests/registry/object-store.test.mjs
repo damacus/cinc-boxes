@@ -2,11 +2,9 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
 import test from "node:test";
-import { createObjectStore } from "../server/object-store.mjs";
+import { createObjectStore } from "../../server/object-store.mjs";
 
-test("multipart content can be resumed, published byte-for-byte and read by range", {
-  skip: !process.env.BOX_TEST_S3,
-}, async (context) => {
+test("multipart content can be resumed, published byte-for-byte and read by range", async (context) => {
   const env = { ...process.env, BOX_S3_PREFIX: `test/${randomUUID()}` };
   const store = createObjectStore(env);
   const replica = createObjectStore(env);
@@ -48,9 +46,7 @@ test("multipart content can be resumed, published byte-for-byte and read by rang
   assert.deepEqual(await store.readJson(snapshot), { version: "202511.26.0" });
 });
 
-test("a multipart upload can be abandoned repeatedly without publishing any bytes", {
-  skip: !process.env.BOX_TEST_S3,
-}, async (context) => {
+test("a multipart upload can be abandoned repeatedly without publishing any bytes", async (context) => {
   const store = createObjectStore({ ...process.env, BOX_S3_PREFIX: `test/${randomUUID()}` });
   context.after(() => store.close());
   const key = "uploads/abandoned";
@@ -63,9 +59,7 @@ test("a multipart upload can be abandoned repeatedly without publishing any byte
   assert.equal(await store.stat(key), null);
 });
 
-test("an old publisher cannot replace a newer Vagrant metadata snapshot", {
-  skip: !process.env.BOX_TEST_S3,
-}, async context => {
+test("an old publisher cannot replace a newer Vagrant metadata snapshot", async context => {
   const store = createObjectStore({ ...process.env, BOX_S3_PREFIX: `test/${randomUUID()}` });
   const key = "published/metadata.json";
   context.after(async () => { await store.delete(key); store.close(); });

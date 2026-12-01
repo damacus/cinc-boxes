@@ -1,0 +1,17 @@
+require "yaml"
+require "tempfile"
+
+Dir.chdir(File.expand_path("..", __dir__)) do
+  Tempfile.create(["bridgetown-base", ".yml"]) do |override|
+    base_path = ENV.fetch("DOCS_BASE_PATH", "").delete_suffix("/")
+    override.write(YAML.dump("base_path" => base_path))
+    override.flush
+    success = system(
+      { "BRIDGETOWN_ENV" => "production" },
+      "bundle", "exec", "bridgetown", "build",
+      "--config", "bridgetown.config.yml,#{override.path}"
+    )
+    exit 1 unless success
+  end
+  exit(system("node", "--test", "test/site.test.mjs") ? 0 : 1)
+end

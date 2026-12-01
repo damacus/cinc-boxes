@@ -1,5 +1,5 @@
 PATH
-  remote: ../../themes/bridgetown_cinc_theme
+  remote: ../themes/bridgetown_cinc_theme
   specs:
     bridgetown_cinc_theme (0.1.0)
       bridgetown (~> 2.2)

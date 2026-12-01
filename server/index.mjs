@@ -5,6 +5,7 @@ import { extname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { pipeline } from "node:stream/promises";
 import { architectures, providers } from "../src/catalog.js";
+import { publishedDocs } from "../src/docs.js";
 import { openDatabase } from "./database.mjs";
 import { createObjectStore } from "./object-store.mjs";
 import { isVagrantPublishingPath } from "./vagrant-publishing.mjs";
@@ -113,17 +114,11 @@ async function artifactResponse(storage, request, response, checksum) {
   await pipeline(object.body, response);
 }
 
-async function staticResponse(client, request, response, { pathname, search }) {
+async function staticResponse(client, request, response, { pathname }) {
   const appRoute = pathname === "/" || pathname === "/publish" || pathname.startsWith("/boxes/");
-  const docsRoute = pathname === "/docs" || pathname.startsWith("/docs/");
-  const docsPage = docsRoute && pathname.endsWith("/");
-  const path = appRoute ? join(client, "index.html") : resolve(client, `.${pathname}${docsPage ? "index.html" : ""}`);
+  const path = appRoute ? join(client, "index.html") : resolve(client, `.${pathname}`);
   if (!path.startsWith(`${client}/`)) problem(404, "File not found.");
   const file = await stat(path);
-  if (docsRoute && !docsPage && file.isDirectory() && (await stat(join(path, "index.html"))).isFile()) {
-    response.writeHead(308, { Location: `${pathname}/${search}` }).end();
-    return;
-  }
   if (!file.isFile()) problem(404, "File not found.");
   response.writeHead(200, { "Content-Type": types[extname(path)] || uploadContentType, "Content-Length": file.size });
   if (request.method === "HEAD") response.end();
@@ -190,6 +185,14 @@ export function createRegistry(env = process.env, { requestBodyTimeoutMs = 120_0
     const artifact = /^\/artifacts\/([a-f0-9]{64})\.box$/.exec(pathname);
     if (artifact) return artifactResponse(storage, request, response, artifact[1]);
     if (pathname.startsWith("/api/")) problem(404, "API route not found.");
+    if (pathname === "/docs" || pathname.startsWith("/docs/")) {
+      const destination = new URL(publishedDocs);
+      const path = pathname.slice("/docs".length).replace(/^\/+/, "");
+      if (path) destination.pathname += path.endsWith("/") || extname(path) ? path : `${path}/`;
+      destination.search = url.search;
+      response.writeHead(308, { Location: destination.href }).end();
+      return;
+    }
     return staticResponse(client, request, response, url);
   }
 

@@ -10,9 +10,10 @@ section: deploy
 
 From the repository root, run `docker compose up`. This starts the registry,
 PostgreSQL and RustFS, and creates the private object-store bucket. Open
-[the local registry](http://127.0.0.1:4174) or its
-[documentation](http://127.0.0.1:4174/docs/). Database and storage ports stay on
-the Compose network. The sample credentials are for local development.
+[the local registry](http://127.0.0.1:4174). Its **Docs** link opens the
+published site. Database and storage ports stay on the Compose network. The
+sample credentials are for local development.
+
 [Local quickstart]({{ '/quickstart/' | relative_url }})
 
 ### Upgrade the Compose database from PostgreSQL 17
@@ -81,10 +82,10 @@ helm upgrade --install cinc-boxes deploy/chart --namespace cinc-boxes --create-n
 kubectl -n cinc-boxes port-forward svc/cinc-boxes 4174:4174
 ```
 
-The published default image is ARM64. Override
-`app-template.controllers.app.containers.app.image.tag` with a published tag
-or digest from a build that includes the documentation to serve it at
-`/docs/`. For another architecture, provide an image for that platform and
+The chart pins an ARM64 image. To use the Pages redirect for `/docs/`,
+set `app-template.controllers.app.containers.app.image.tag` to an image
+built with the standalone docs change.
+For another architecture, provide a registry image for that platform and
 override `app-template.defaultPodOptions.nodeSelector` as well. Configure
 your ingress or Gateway API route separately and set `BOX_PUBLIC_ORIGIN`
 to match its HTTPS address.
@@ -121,6 +122,7 @@ after a stream finishes if the server returns HTTP 503 for upload capacity.
 
 ## Build the documentation
 
-From `docs/site`, run `bundle install` and
-`bundle exec bridgetown build`. Serve `docs/site/output/` from a static web host.
+With Ruby 3.3 or later, Bundler and Node.js installed, run `bundle install`
+and `bundle exec ruby bin/build` from `docs/site` to build and verify the site.
+Serve the generated `docs/site/output/` directory from a static web host.
 To preview locally, run `bundle exec ruby -run -e httpd output -b 127.0.0.1 -p 4000`.
