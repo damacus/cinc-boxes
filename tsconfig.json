@@ -7,6 +7,8 @@
     "verbatimModuleSyntax": true,
     "jsx": "react-jsx",
     "allowImportingTsExtensions": true,
+    "allowJs": true,
+    "checkJs": true,
     "erasableSyntaxOnly": true,
     "noEmit": true,
     "strict": true,

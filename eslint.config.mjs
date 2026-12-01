@@ -1,7 +1,7 @@
 import tseslint from "typescript-eslint";
 
 export default [{
-  files: ["{src,server,scripts,deploy}/**/*.{ts,tsx,mts,cts}"],
+  files: ["{src,server,scripts,deploy}/**/*.{ts,tsx,mts,cts}", "scripts/prepare-sites-build.mjs"],
   languageOptions: { parser: tseslint.parser, parserOptions: { projectService: true } },
   plugins: { "@typescript-eslint": tseslint.plugin },
   rules: {
