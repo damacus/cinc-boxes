@@ -3,6 +3,10 @@
   "extends": [
     "local>damacus/renovate-config"
   ],
+  "automerge": true,
+  "automergeType": "pr",
+  "platformAutomerge": false,
+  "ignoreTests": false,
   "packageRules": [
     {
       "description": "Keep the Docker and GitHub Pages documentation builds on Ruby 3",
