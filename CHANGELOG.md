@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.1](https://github.com/damacus/cinc-boxes/compare/v0.1.0...v0.1.1) (2026-12-19)
+
+
+### Bug Fixes
+
+* **deps:** update dependency vite to v8.4.4 ([#61](https://github.com/damacus/cinc-boxes/issues/61)) ([727298c](https://github.com/damacus/cinc-boxes/commit/727298c1100433e33a532d216385ab2180f45a8c))
+
 ## 0.1.0 (2026-12-10)
 
 
