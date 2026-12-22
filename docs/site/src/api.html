@@ -1,0 +1,41 @@
+---
+layout: cinc
+template_engine: liquid
+title: API reference
+permalink: /api/
+section: api
+---
+
+<p>Use the registry origin for every path below. <a href="{{ '/openapi.json' | relative_url }}">Download the OpenAPI 3.0 document</a> for request bodies, parameter types and responses.</p>
+<h2>Choose credentials</h2>
+<p>Browse the catalogue without signing in. Protected metadata and archives accept a browser session or a Cinc CLI token. Use the bearer token in the Authorization header. A publisher also needs a grant for the target namespace. CI credentials publish only.</p>
+<p>Account and administrator requests use the browser session. Send a matching Origin on browser writes and a JSON object, even when empty, on account actions. Treat login codes, grant URLs and token responses as secrets. Metrics use a separate scrape token.</p>
+<h2>Find a variant</h2>
+<pre tabindex="0" aria-label="Catalogue search example"><code>curl -fsSG http://127.0.0.1:4174/api/catalogue \
+  --data-urlencode 'q=ubuntu' \
+  --data-urlencode 'provider=virtualbox' \
+  --data-urlencode 'arch=arm64' \
+  --data-urlencode 'limit=10'</code></pre>
+<p>Read the version list from the box detail endpoint. Use the URL returned in Vagrant metadata when downloading. Compare the SHA-256 digest after the last byte, including after a resumed transfer.</p>
+<h2>Publish a release</h2>
+<ol>
+  <li>Create the box and draft version. The <code>box</code> query parameter includes the namespace, for example <code>local%2Fubuntu-24.04</code>.</li>
+  <li>Reserve an upload with provider, architecture, byte count and SHA-256. A completed response means the same bytes already exist. For an open session, use its part size and skip received part numbers.</li>
+  <li>Send raw parts starting at 1, complete the session, then request release. A missing variant on a published release requires explicit <code>appendVariant</code> approval in the reservation. Existing bytes are immutable.</li>
+</ol>
+<p>For error codes and retries, see <a href="{{ '/troubleshooting/' | relative_url }}">Troubleshooting</a>.</p>
+<nav aria-label="Operation groups"><ul>
+{% for tag in site.data.registry_api.tags %}<li><a href="#{{ tag.name | slugify }}">{{ tag.name }}</a></li>{% endfor %}
+</ul></nav>
+{% for tag in site.data.registry_api.tags %}
+<h2 id="{{ tag.name | slugify }}">{{ tag.name }}</h2>
+{% for path in site.data.registry_api.paths %}{% for method in path[1] %}{% assign operation = method[1] %}
+{% if operation.tags[0] == tag.name %}
+<details class="operation" id="{{ operation.operationId }}">
+  <summary><code>{{ method[0] | upcase }} {{ path[0] | escape }}</code><br>{{ operation.summary | escape }}</summary>
+  <p>{{ operation['x-access'] }} access · Returns {% for response in operation.responses %}{% unless response[0] == 'default' %}<code>{{ response[0] }}</code> {% endunless %}{% endfor %}</p>
+  {% if operation.parameters %}<ul>{% for param in operation.parameters %}<li><code>{{ param.name }}</code> ({{ param.in }}{% if param.required %}, required{% endif %})</li>{% endfor %}</ul>{% endif %}
+  {% for media in operation.requestBody.content %}<p>Send <code>{{ media[0] }}</code>{% if media[1].schema.required %} with {% for field in media[1].schema.required %}<code>{{ field }}</code>{% unless forloop.last %}, {% endunless %}{% endfor %}{% endif %}.</p>{% endfor %}
+</details>
+{% endif %}{% endfor %}{% endfor %}
+{% endfor %}

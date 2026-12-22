@@ -316,3 +316,11 @@ h1, h2 { line-height: 1.12; letter-spacing: -.04em; }
   .adr-index tbody td { padding-right: .45rem; }
   .adr-link { padding-inline: .4rem; }
 }
+
+.operation { border-bottom: 1px solid var(--line); padding: .65rem 0; }
+.operation summary { padding: .45rem .3rem; cursor: pointer; }
+.operation summary code { color: var(--primary); }
+.operation[open] { padding-bottom: 1rem; }
+.edition { text-align: center; padding: .5rem 1rem; background: var(--wash); }
+.article { min-width: 0; overflow-wrap: anywhere; }
+.article pre { white-space: pre-wrap; overflow-wrap: anywhere; }

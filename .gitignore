@@ -7,3 +7,6 @@ data/
 /docs/site/.cache/
 /docs/site/output/
 /.playwright-cli/
+
+/docs/site/vendor/bundle/
+/reports/

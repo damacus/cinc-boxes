@@ -4,8 +4,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{{ resource.data.title | escape }} · {{ site.title | escape }}</title>
-  <meta name="description" content="{{ resource.data.description | default: site.description | escape }}">
+  <title>{{ resource.data.title | escape }} · {{ theme.site_title | default: site.title | escape }}</title>
+  <meta name="description" content="{{ resource.data.description | default: theme.description | default: site.description | escape }}">
   <link rel="stylesheet" href="{{ '/assets/cinc/theme.css' | relative_url }}?v={{ site.data.cinc_theme_css_digest }}">
   <link rel="icon" href="{{ '/assets/cinc/mark.png' | relative_url }}">
 </head>
@@ -15,7 +15,7 @@
     <div class="topbar">
       <a class="brand" href="{{ '/' | relative_url }}">
         <img src="{{ '/assets/cinc/mark.png' | relative_url }}" width="27" height="27" alt="">
-        {{ site.title | escape }}
+        {{ theme.site_title | default: site.title | escape }}
       </a>
       <nav aria-label="Primary">
         {% for item in theme.primary %}
@@ -24,9 +24,12 @@
         {% if theme.source_url %}<a href="{{ theme.source_url | escape }}">Source</a>{% endif %}
       </nav>
     </div>
+  {% if site.data.cinc_theme.version %}
+    <p class="edition">Documentation for {{ site.data.cinc_theme.version | escape }} · <a href="https://github.com/damacus/cinc-boxes/releases">All releases</a></p>
+  {% endif %}
   </header>
   {% if resource.data.home %}
-  <main id="main" class="home">{{ content }}</main>
+  <main id="main" tabindex="-1" class="home">{{ content }}</main>
   {% else %}
   <div class="docs{% unless theme.sidebar %} standalone{% endunless %}">
     {% if theme.sidebar %}
@@ -36,7 +39,7 @@
       {% endfor %}
     </nav>
     {% endif %}
-    <main id="main" class="article">
+    <main id="main" tabindex="-1" class="article">
       <h1>{{ resource.data.title | escape }}</h1>
       {{ content }}
     </main>

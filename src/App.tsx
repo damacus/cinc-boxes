@@ -77,7 +77,7 @@ export function App() {
   return <>
     <a className="skip" href="#main">Skip to content</a>
     <header className="site-header">
-      <a className="wordmark" href="https://cinc.sh/"><img src="/cinc.png" alt="" /><span>Cinc</span></a>
+      <a className="wordmark" aria-label="Cinc" href="https://cinc.sh/"><img src="/cinc.png" alt="" /><span>Cinc</span></a>
       <a className="site-title" href={home}>Cinc Boxes</a>
       <nav aria-label="Main navigation">
         <a href={import.meta.env.VITE_BOX_DOCS_URL || publishedDocs}>Docs</a>
@@ -86,7 +86,7 @@ export function App() {
         <a href="/account" aria-current={workspace ? "page" : undefined}>Account</a>
       </nav>
     </header>
-    <main id="main">
+    <main id="main" tabIndex={-1}>
       {status.data?.message && <p className="notice" role="status"><strong>Maintenance</strong> · {status.data.message}</p>}
       {path === "/status" ? <section className="workspace interior">
         <a className="back" href={home}>Back to catalogue</a>
