@@ -1,0 +1,70 @@
+{{- $image := (index .Values "app-template").controllers.app.containers.app.image -}}
+{{- range $mode, $job := .Values.operations }}
+{{- if $job.enabled }}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ $.Release.Name }}-{{ $mode }}
+spec:
+  schedule: {{ $job.schedule | quote }}
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: {{ if eq $mode "bento" }}82800{{ else if eq $mode "webhooks" }}300{{ else }}3600{{ end }}
+      template:
+        spec:
+          automountServiceAccountToken: false
+          restartPolicy: Never
+          nodeSelector:
+            kubernetes.io/arch: arm64
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: {{ $mode }}
+              image: {{ printf "%s:%s" $image.repository $image.tag | quote }}
+              command: ["node"]
+              {{- if eq $mode "bento" }}
+              args:
+                - scripts/sync-bento.mts
+                - --directory
+                - /archive
+                - --retained
+                - {{ printf "/archive/%s" $job.retained | quote }}
+                - --origin
+                - {{ required "Set operations.bento.origin" $job.origin | quote }}
+                - --publish
+              volumeMounts:
+                - name: archive
+                  mountPath: /archive
+              {{- else }}
+              args: ["server/operations.mts", {{ $mode | quote }}]
+              {{- end }}
+              envFrom:
+                - secretRef:
+                    name: {{ $job.secret }}
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 128Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+          {{- if eq $mode "bento" }}
+          volumes:
+            - name: archive
+              persistentVolumeClaim:
+                claimName: {{ required "Set operations.bento.claim" $job.claim | quote }}
+          {{- end }}
+{{- end }}
+{{- end }}

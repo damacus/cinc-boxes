@@ -1,3 +1,4 @@
+import { browserHeaders, downloadSlot, requestBudget, securityLimits } from "./security.mts";
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createReadStream } from "node:fs";
@@ -8,7 +9,8 @@ import { pipeline } from "node:stream/promises";
 import { architectures, providers } from "../src/catalog.ts";
 import { publishedDocs } from "../src/docs.ts";
 import { authorisedRead, checkArchive, egressLimit, moderate, scopePaths } from "./delivery.mts";
-import { identityRoute } from "./identity.mts";
+import { createMetrics } from "./performance.mts";
+import { requireAdmin, identityRoute } from "./identity.mts";
 import { openDatabase, registryBoxSchema } from "./database.mts";
 import type { Database, RegistryArtifact, RegistryBox } from "./database.mts";
 import { createObjectStore } from "./object-store.mts";
@@ -98,7 +100,8 @@ function catalogueQuery(params: URLSearchParams) {
   return { query, providers: selections, architecture, sort, page, limit };
 }
 
-async function artifactResponse(storage: ObjectStore, request: IncomingMessage, response: ServerResponse, checksum: string, db: Database, limit: number) {
+async function artifactResponse(storage: ObjectStore, request: IncomingMessage, response: ServerResponse, checksum: string, db: Database, limit: number,
+  metrics: ReturnType<typeof createMetrics>, scope?: string[]) {
   const snapshot = await storage.readJson(publishedArtifactKey(checksum));
   if (!snapshot) problem(404, "Artifact not found.");
   const published = z.parse(artifactSnapshot, snapshot);
@@ -132,12 +135,19 @@ async function artifactResponse(storage: ObjectStore, request: IncomingMessage, 
     ...common, ...(object.bytes === undefined ? {} : { "Content-Length": object.bytes }),
     ...(object.contentRange ? { "Content-Range": object.contentRange } : {}),
   });
-  if (limit) await pipeline(object.body, egressLimit(db, limit), response);
-  else await pipeline(object.body, response);
+  metrics.start();
+  try {
+    if (limit) await pipeline(object.body, egressLimit(db, limit), response);
+    else await pipeline(object.body, response);
+  } catch (error) {
+    metrics.abort();
+    throw error;
+  }
+  await metrics.finish(db, scope, object.bytes ?? (object.contentRange ? 0 : published.bytes), !!object.contentRange);
 }
 
 async function staticResponse(client: string, request: IncomingMessage, response: ServerResponse, { pathname }: URL) {
-  const appRoute = pathname === "/" || pathname === "/publish" || /^\/(account|admin)(\/|$)/.test(pathname) || pathname.startsWith("/boxes/");
+  const appRoute = pathname === "/" || pathname === "/status" || pathname === "/publish" || /^\/(account|admin)(\/|$)/.test(pathname) || pathname.startsWith("/boxes/");
   const path = appRoute ? join(client, "index.html") : resolve(client, `.${pathname}`);
   if (!path.startsWith(`${client}/`)) problem(404, "File not found.");
   const file = await stat(path);
@@ -152,6 +162,7 @@ export function createRegistry(env = process.env, {
   archiveBodyTimeoutMs = archiveTimeoutMs,
   stockUploadTimeoutMs = stockArchiveTimeoutMs,
 } = {}) {
+  const metrics = createMetrics(env);
   const connectionString = env.DATABASE_URL;
   if (!connectionString) throw new Error("Set DATABASE_URL for Cinc Boxes.");
   const storage = createObjectStore(env);
@@ -184,11 +195,28 @@ export function createRegistry(env = process.env, {
     return dbPromise;
   }
 
-  const publisher = publishing({ database, storage, tar, origin: publicOrigin });
+  const limits = securityLimits(env);
+  const admit = requestBudget(limits);
+  const publisher = publishing({ database, storage, tar, origin: publicOrigin, limits });
   async function handle(request: IncomingMessage, response: ServerResponse, context: RequestContext) {
     const origin = publicOrigin || `http://${request.headers.host}`;
     const url = new URL(request.url ?? "", origin);
     const { pathname } = url;
+    const peer = request.socket.remoteAddress ?? "unknown";
+    if (pathname !== "/metrics") response.once("finish", () => metrics.observe(pathname, response.statusCode));
+    admit(peer, pathname);
+    if (pathname === "/metrics") {
+      if (request.method !== "GET" || !metrics.authorised(request.headers.authorization)) problem(404, "Not found.");
+      const exposition = await metrics.scrape(await database());
+      response.writeHead(200, { "Content-Type": "text/plain; version=0.0.4; charset=utf-8", "Cache-Control": "no-store" }).end(exposition);
+      return;
+    }
+    if (pathname === "/api/admin/statistics") {
+      if (request.method !== "GET") problem(405, "Method not allowed.");
+      const db = await database();
+      await requireAdmin(db, request, env);
+      return json(response, 200, await metrics.statistics(db));
+    }
     if (pathname === "/api/admin/releases") {
       return json(response, 200, await moderate(await database(), request, env, origin, url, readJson));
     }
@@ -229,13 +257,17 @@ export function createRegistry(env = process.env, {
         snapshot.versions = snapshot.versions.filter(item => {
           const allowed = visible.get(item.version);
           if (!allowed) return false;
-          item.artifacts = item.artifacts.filter(variant => allowed.some(candidate =>
-            candidate.provider === variant.provider && candidate.architecture === variant.architecture
-            && candidate.sha256 === variant.sha256));
+          item.artifacts = item.artifacts.filter(variant => {
+            const match = allowed.find(candidate => candidate.provider === variant.provider &&
+              candidate.architecture === variant.architecture && candidate.sha256 === variant.sha256);
+            if (!match) return false;
+            variant.checksumOrigin = match.checksumOrigin;
+            return true;
+          });
           return item.artifacts.length > 0;
         });
         if (!snapshot.versions.length) problem(404, "Box not found.");
-        return scopePaths(snapshot);
+        return scopePaths({ ...snapshot, lifecycle: current.lifecycle, replacement: current.replacement });
       });
       return json(response, 200, nativeMetadata ? boxMetadata(published, origin) : published);
     }
@@ -244,11 +276,21 @@ export function createRegistry(env = process.env, {
     if (scoped || legacy) {
       const checksum = scoped?.[5] ?? legacy?.[1];
       if (!checksum || (!scoped && protectedDownloads)) problem(404, "Refresh the box metadata.");
-      const db = await authorisedRead(database, request, protectedDownloads, async current => {
+      const { db, slot } = await authorisedRead(database, request, protectedDownloads, async (current, principal) => {
         await checkArchive(current, checksum, scoped?.slice(1, 5));
-        return current;
+        const slot = request.method === "HEAD" ? null : await downloadSlot(current, principal ?? "peer:" + peer, limits.downloads);
+        return { db: current, slot };
       });
-      return artifactResponse(storage, request, response, checksum, db, limit);
+      const heartbeat = slot && setInterval(() => {
+        void slot.renew().then(valid => { if (!valid) response.destroy(); }, () => response.destroy());
+      }, 30000).unref();
+      try {
+        await artifactResponse(storage, request, response, checksum, db, limit, metrics, scoped?.slice(1, 5));
+      } finally {
+        if (heartbeat) clearInterval(heartbeat);
+        await slot?.release();
+      }
+      return;
     }
     if (pathname.startsWith("/api/")) problem(404, "API route not found.");
     if (pathname === "/docs" || pathname.startsWith("/docs/")) {
@@ -265,6 +307,7 @@ export function createRegistry(env = process.env, {
   // Node's request timeout is server-wide. Use a per-request body deadline
   // so only a validated archive PUT can receive the longer window.
   const server = createServer({ requestTimeout: 0, headersTimeout: 60_000 }, (request, response) => {
+    browserHeaders(response);
     let bodyTimer: ReturnType<typeof setTimeout> | undefined;
     function limitBody(timeout: number, abortStockArchive = false) {
       clearTimeout(bodyTimer);
@@ -300,6 +343,7 @@ export function createRegistry(env = process.env, {
         || (isRecord(error) && error.$metadata) || /^Connection terminated/.test(detail);
       const explicitStatus = isRecord(error) && typeof error.status === "number" ? error.status : undefined;
       const status = explicitStatus ?? (code === "ENOENT" ? 404 : unavailable ? 503 : 500);
+      if (status === 429) response.setHeader("Retry-After", "60");
       if (status === 503) response.setHeader("Retry-After", "5");
       if (status >= 500) console.error(detail);
       const message = explicitStatus ? detail : status === 404 ? "Not found."

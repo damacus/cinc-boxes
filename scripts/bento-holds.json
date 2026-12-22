@@ -1,0 +1,18 @@
+[
+  {
+    "file": "ubuntu-26.04-202606.01.0-qemu-amd64.box",
+    "sha256": "f8781cd0c81a85f0afa9fad3c607344cd6eb0b246eca1e32ecd77bb91ffce2c3"
+  },
+  {
+    "file": "ubuntu-26.04-202606.01.0-qemu-arm64.box",
+    "sha256": "318a5090dcdf2572901d29f7758003f2689436443f4a6e95700f45aa78373143"
+  },
+  {
+    "file": "fedora-latest-202511.16.0-qemu-arm64.box",
+    "sha256": "aad8f9f4433888870874827677d8ae78ae5ec5be5f5ecc0563a0003eb274e06d"
+  },
+  {
+    "file": "fedora-43-202511.16.0-qemu-arm64.box",
+    "sha256": "aad8f9f4433888870874827677d8ae78ae5ec5be5f5ecc0563a0003eb274e06d"
+  }
+]

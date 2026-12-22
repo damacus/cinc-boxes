@@ -12,6 +12,10 @@ on:
       - package.json
       - package-lock.json
       - public/**
+      - scripts/bento-*.json
+      - scripts/import-boxes.mts
+      - scripts/input.mts
+      - scripts/sync-bento.mts
       - server/**
       - src/**
       - tsconfig.json

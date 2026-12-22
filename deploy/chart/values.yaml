@@ -52,3 +52,21 @@ app-template:
       type: emptyDir
       globalMounts:
         - path: /tmp
+
+# Enable only with an image containing schema 7 and the corresponding workers.
+operations:
+  integrity:
+    enabled: false
+    schedule: "17 * * * *"
+    secret: cinc-boxes-integrity
+  webhooks:
+    enabled: false
+    schedule: "* * * * *"
+    secret: cinc-boxes-webhooks
+  bento:
+    enabled: false
+    schedule: "35 2 * * *"
+    secret: cinc-boxes-bento
+    claim: ""
+    retained: manifest.json
+    origin: ""

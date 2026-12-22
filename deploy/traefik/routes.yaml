@@ -1,0 +1,138 @@
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: cinc-boxes
+spec:
+  parentRefs:
+    - name: traefik-internal
+      namespace: network
+      sectionName: websecure
+  hostnames:
+    - boxes.example.org
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /auth
+        - path:
+            type: PathPrefix
+            value: /api/account/link
+        - path:
+            type: PathPrefix
+            value: /api/account/code
+        - path:
+            type: PathPrefix
+            value: /api/account/tokens
+        - path:
+            type: PathPrefix
+            value: /api/admin/services
+        - path:
+            type: PathPrefix
+            value: /api/v1/authenticate
+        - path:
+            type: PathPrefix
+            value: /api/v2/authenticate
+      filters:
+        - type: ExtensionRef
+          extensionRef:
+            group: traefik.io
+            kind: Middleware
+            name: cinc-boxes-auth-rate
+        - type: ExtensionRef
+          extensionRef:
+            group: traefik.io
+            kind: Middleware
+            name: cinc-boxes-auth-active
+      backendRefs:
+        - name: cinc-boxes
+          port: 4174
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /artifacts
+      filters:
+        - type: ExtensionRef
+          extensionRef:
+            group: traefik.io
+            kind: Middleware
+            name: cinc-boxes-download-rate
+        - type: ExtensionRef
+          extensionRef:
+            group: traefik.io
+            kind: Middleware
+            name: cinc-boxes-download-active
+      backendRefs:
+        - name: cinc-boxes
+          port: 4174
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /api/publish/uploads
+        - path:
+            type: PathPrefix
+            value: /api/v2/upload
+      filters:
+        - type: ExtensionRef
+          extensionRef:
+            group: traefik.io
+            kind: Middleware
+            name: cinc-boxes-upload-rate
+        - type: ExtensionRef
+          extensionRef:
+            group: traefik.io
+            kind: Middleware
+            name: cinc-boxes-upload-active
+      backendRefs:
+        - name: cinc-boxes
+          port: 4174
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      filters:
+        - type: ExtensionRef
+          extensionRef:
+            group: traefik.io
+            kind: Middleware
+            name: cinc-boxes-api-rate
+        - type: ExtensionRef
+          extensionRef:
+            group: traefik.io
+            kind: Middleware
+            name: cinc-boxes-api-active
+      backendRefs:
+        - name: cinc-boxes
+          port: 4174
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: cinc-boxes-upload
+spec:
+  parentRefs:
+    - name: traefik-internal
+      namespace: network
+      sectionName: box-upload
+  hostnames:
+    - boxes.example.org
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /api/v2/upload
+          method: PUT
+      filters:
+        - type: ExtensionRef
+          extensionRef:
+            group: traefik.io
+            kind: Middleware
+            name: cinc-boxes-upload-rate
+        - type: ExtensionRef
+          extensionRef:
+            group: traefik.io
+            kind: Middleware
+            name: cinc-boxes-upload-active
+      backendRefs:
+        - name: cinc-boxes
+          port: 4174

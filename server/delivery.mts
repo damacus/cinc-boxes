@@ -2,7 +2,7 @@ import type { IncomingMessage } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
 import { HttpError, problem } from "./archives.mts";
 import type { Database, DatabaseClient, RegistryBox } from "./database.mts";
-import { audit, checkOrigin, downloadAllowed, lockAccount, requireAdmin } from "./identity.mts";
+import { audit, checkOrigin, downloadPrincipal, lockAccount, requireAdmin } from "./identity.mts";
 
 export async function moderate(db: Database, request: IncomingMessage, env: NodeJS.ProcessEnv, origin: string,
   url: URL, readJson: (request: IncomingMessage) => Promise<Record<string, unknown>>) {
@@ -42,11 +42,12 @@ export async function moderate(db: Database, request: IncomingMessage, env: Node
 // Object-store snapshots can be stale. Check current membership and moderation
 // before every metadata, detail and archive response, including range and HEAD.
 export async function authorisedRead<T>(database: () => Promise<Database>, request: IncomingMessage,
-  protectedRead: boolean, operation: (db: Database) => Promise<T>) {
+  protectedRead: boolean, operation: (db: Database, principal: string | null) => Promise<T>) {
   try {
     const db = await database();
-    if (protectedRead && !await downloadAllowed(db, request)) problem(401, "Sign in or provide a Cinc download token.");
-    return await operation(db);
+    const principal = protectedRead ? await downloadPrincipal(db, request) : null;
+    if (protectedRead && !principal) problem(401, "Sign in or provide a Cinc download token.");
+    return await operation(db, principal);
   } catch (error) {
     if (error instanceof HttpError && error.status < 500) throw error;
     problem(503, "Download authorisation is unavailable. Try again.");
@@ -64,39 +65,79 @@ export function scopePaths(box: RegistryBox) {
 
 export async function checkArchive(db: DatabaseClient, checksum: string, scope?: string[]) {
   const result = scope ? await db.query(`
-    SELECT 1 FROM variants JOIN releases USING (box_name, version)
-    WHERE status='published' AND revoked_at IS NULL AND NOT pending_publication
+    SELECT 1 FROM variants JOIN releases USING (box_name, version) JOIN boxes ON boxes.name=box_name
+    WHERE boxes.lifecycle <> 'retired' AND status='published' AND revoked_at IS NULL AND NOT pending_publication
     AND sha256=$1 AND box_name=$2 AND version=$3 AND provider=$4 AND architecture=$5`, [checksum, ...scope])
     : await db.query(`
-      SELECT 1 FROM variants JOIN releases USING (box_name, version)
+      SELECT 1 FROM variants JOIN releases USING (box_name, version) JOIN boxes ON boxes.name=box_name
       WHERE status='published' AND NOT pending_publication AND sha256=$1
-      HAVING bool_and(revoked_at IS NULL)`, [checksum]);
+      HAVING bool_and(revoked_at IS NULL AND boxes.lifecycle <> 'retired')`, [checksum]);
   if (!result.rowCount) problem(404, "Archive is unavailable. Refresh the box metadata.");
+}
+
+// Coalesce small object-store chunks before reserving bytes. Never reserve
+// capacity for a future read that could stall across a window boundary.
+async function* batches(source: AsyncIterable<unknown> | Iterable<unknown>, size: number) {
+  let buffer: Buffer | undefined;
+  let used = 0;
+  for await (const value of source) {
+    if (!(value instanceof Uint8Array)) throw new Error("Invalid archive stream.");
+    let offset = 0;
+    while (offset < value.length) {
+      if (!used && value.length - offset >= size) {
+        yield value.subarray(offset, offset + size);
+        offset += size;
+        continue;
+      }
+      buffer ??= Buffer.allocUnsafe(size);
+      const bytes = Math.min(size - used, value.length - offset);
+      buffer.set(value.subarray(offset, offset + bytes), used);
+      used += bytes;
+      offset += bytes;
+      if (used === size) {
+        yield buffer;
+        buffer = undefined;
+        used = 0;
+      }
+    }
+  }
+  if (buffer && used) yield buffer.subarray(0, used);
 }
 
 // All replicas share a fixed one-second window using the PostgreSQL clock.
 // Never hold a connection during backpressure or while waiting for a window.
 export function egressLimit(db: DatabaseClient, bytesPerSecond: number) {
-  return async function* limit(source: AsyncIterable<unknown>, { signal }: { signal?: AbortSignal } = {}) {
-    for await (const value of source) {
-      if (!Buffer.isBuffer(value) && !(value instanceof Uint8Array)) throw new Error("Invalid archive stream.");
-      for (let offset = 0; offset < value.length; offset += bytesPerSecond) {
-        const part = value.subarray(offset, offset + bytesPerSecond);
-        while (true) {
-          signal?.throwIfAborted();
-          const result = await db.query(`
-            INSERT INTO download_budget AS b (singleton, window_start, used)
-            VALUES (true, date_trunc('second', clock_timestamp()), $1)
-            ON CONFLICT (singleton) DO UPDATE SET
-              used=CASE WHEN b.window_start < excluded.window_start THEN excluded.used ELSE b.used + excluded.used END,
-              window_start=greatest(b.window_start, excluded.window_start)
-            WHERE b.window_start < excluded.window_start OR b.used + excluded.used <= $2`, [part.length, bytesPerSecond]);
-          if (result.rowCount) break;
-          const { rows } = await db.query(`SELECT ceil(1000 * extract(epoch FROM window_start + interval '1 second' - clock_timestamp())) AS wait
-            FROM download_budget WHERE singleton`);
-          await delay(Math.max(1, Number(rows[0]?.wait)), undefined, { signal });
+  return async function* limit(source: AsyncIterable<unknown> | Iterable<unknown>, { signal }: { signal?: AbortSignal } = {}) {
+    const size = Math.min(512 * 1024, bytesPerSecond);
+    for await (const part of batches(source, size)) {
+      let offset = 0;
+      let amount = part.length;
+      while (offset < part.length) {
+        signal?.throwIfAborted();
+        const result = await db.query(`
+          INSERT INTO download_budget AS b (singleton, window_start, used)
+          VALUES (true, date_trunc('second', clock_timestamp()), $1)
+          ON CONFLICT (singleton) DO UPDATE SET
+            used=CASE WHEN b.window_start < excluded.window_start THEN excluded.used ELSE b.used + excluded.used END,
+            window_start=greatest(b.window_start, excluded.window_start)
+          WHERE b.window_start < excluded.window_start OR b.used + excluded.used <= $2`, [amount, bytesPerSecond]);
+        if (result.rowCount) {
+          yield part.subarray(offset, offset + amount);
+          offset += amount;
+          amount = part.length - offset;
+          continue;
         }
-        yield part;
+        // Ask for the available tail of this window. The next atomic
+        // reservation rechecks capacity in case another replica won it.
+        const { rows } = await db.query(`SELECT $1::bigint - used AS remaining, ceil(1000 * extract(epoch FROM window_start + interval '1 second' - clock_timestamp())) AS wait
+          FROM download_budget WHERE singleton`, [bytesPerSecond]);
+        const remaining = Number(rows[0]?.remaining);
+        if (remaining > 0) {
+          amount = Math.min(remaining, part.length - offset);
+          continue;
+        }
+        amount = part.length - offset;
+        await delay(Math.max(1, Number(rows[0]?.wait)), undefined, { signal });
       }
     }
   };

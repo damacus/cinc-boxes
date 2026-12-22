@@ -1,0 +1,54 @@
+---
+groups:
+  - name: cinc-boxes
+    rules:
+      - alert: CincBoxesNoMetrics
+        expr: (sum(up{job="cinc-boxes"}) or vector(0)) == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: No Cinc Boxes replica is reporting metrics
+      - alert: CincBoxesStoragePressure
+        expr: >-
+          max(cinc_boxes_artifact_bytes{job="cinc-boxes"})
+          /
+          (max(cinc_boxes_artifact_capacity_bytes{job="cinc-boxes"}) > 0) > 0.85
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: Cinc Boxes artifact budget exceeds 85% usage
+      - alert: CincBoxesIntegrityFailure
+        expr: max(cinc_boxes_integrity_failures{job="cinc-boxes"}) > 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: Cinc Boxes has failed archive integrity checks
+      - alert: CincBoxesServerErrors
+        expr: >-
+          sum(rate(cinc_boxes_http_errors_total{job="cinc-boxes"}[5m]))
+          /
+          sum(rate(cinc_boxes_http_requests_total{job="cinc-boxes"}[5m])) > 0.05
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: Cinc Boxes server error rate exceeds 5%
+      - alert: CincBoxesPublishingErrors
+        expr: >-
+          sum(increase(
+          cinc_boxes_publishing_errors_total{job="cinc-boxes"}[10m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: Cinc Boxes reported a publishing server error
+      - alert: CincBoxesMissingStatistics
+        expr: >-
+          sum(increase(
+          cinc_boxes_lost_statistics_total{job="cinc-boxes"}[10m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: Cinc Boxes download statistics write failed

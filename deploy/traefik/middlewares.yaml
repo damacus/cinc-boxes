@@ -1,0 +1,96 @@
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: cinc-boxes-auth-rate
+spec:
+  rateLimit:
+    average: 30
+    period: 1m
+    burst: 10
+    sourceCriterion:
+      ipStrategy:
+        ipv6Subnet: 64
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: cinc-boxes-auth-active
+spec:
+  inFlightReq:
+    amount: 6
+    sourceCriterion:
+      ipStrategy:
+        ipv6Subnet: 64
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: cinc-boxes-api-rate
+spec:
+  rateLimit:
+    average: 1200
+    period: 1m
+    burst: 80
+    sourceCriterion:
+      ipStrategy:
+        ipv6Subnet: 64
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: cinc-boxes-api-active
+spec:
+  inFlightReq:
+    amount: 32
+    sourceCriterion:
+      ipStrategy:
+        ipv6Subnet: 64
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: cinc-boxes-upload-rate
+spec:
+  rateLimit:
+    average: 600
+    period: 1m
+    burst: 32
+    sourceCriterion:
+      ipStrategy:
+        ipv6Subnet: 64
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: cinc-boxes-upload-active
+spec:
+  inFlightReq:
+    amount: 8
+    sourceCriterion:
+      ipStrategy:
+        ipv6Subnet: 64
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: cinc-boxes-download-rate
+spec:
+  rateLimit:
+    average: 120
+    period: 1m
+    burst: 12
+    sourceCriterion:
+      ipStrategy:
+        ipv6Subnet: 64
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: cinc-boxes-download-active
+spec:
+  inFlightReq:
+    amount: 8
+    sourceCriterion:
+      ipStrategy:
+        ipv6Subnet: 64

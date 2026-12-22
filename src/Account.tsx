@@ -1,8 +1,8 @@
 import React, { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { ArrowLeft, ArrowUpRight, Boxes, ClipboardList, KeyRound, Link2, LogOut, ShieldCheck, Upload, Users } from "lucide-react";
+import { Activity, Bot, PackageOpen, ArrowLeft, ArrowUpRight, Boxes, ClipboardList, KeyRound, Link2, LogOut, ShieldCheck, Upload, Users } from "lucide-react";
 import { z } from "zod/mini";
-import { accessSchema, auditSchema, releasesSchema, request, useResource } from "./account-api.ts";
+import { statusSchema, accessSchema, auditSchema, releasesSchema, request, useResource } from "./account-api.ts";
 import type { Account } from "./account-api.ts";
 import "./account.css";
 
@@ -81,6 +81,9 @@ const sections = [
   { key: "tokens", label: "CLI tokens", Icon: KeyRound },
 ];
 const administration = [
+  { key: "overview", label: "Overview", Icon: Activity },
+  { key: "lifecycle", label: "Box lifecycle", Icon: PackageOpen },
+  { key: "services", label: "Service accounts", Icon: Bot },
   { key: "access", label: "Publisher access", Icon: Users },
   { key: "tokens", label: "CLI tokens", Icon: KeyRound },
   { key: "releases", label: "Releases", Icon: Boxes },
@@ -316,6 +319,9 @@ function TokenList({ tokens, refresh, people }: { tokens: Account["tokens"]; ref
 
 function Admin({ view }: { view: string }) {
   const access = useResource(view === "access" || view === "tokens" ? "/api/admin/access" : null, accessSchema);
+  if (view === "overview") return <Overview />;
+  if (view === "services") return <Services />;
+  if (view === "lifecycle") return <Lifecycle />;
   if (view === "releases") return <Releases />;
   if (view === "audit") return <Audit />;
   if (!access.data) return <LoadState {...access} />;
@@ -462,5 +468,152 @@ function Audit() {
         <small>{new Date(event.createdAt).toUTCString()}</small>
       </div>)}
     </>}
+  </>;
+}
+
+const statistics = z.object({
+  storageBytes: z.number(), bytes: z.number(), downloads: z.number(), active: z.number(),
+  variants: z.array(z.object({
+    name: z.string(), version: z.string(), provider: z.string(), architecture: z.string(),
+    bytes: z.number(), downloads: z.number(), ranges: z.number(),
+  })),
+});
+
+function size(bytes: number) {
+  const units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
+  let i = 0;
+  while (bytes >= 1024 && i < units.length - 1) { bytes /= 1024; i++; }
+  return bytes.toLocaleString(undefined, { maximumFractionDigits: 2 }) + " " + units[i];
+}
+
+function Overview() {
+  const stats = useResource("/api/admin/statistics", statistics);
+  const status = useResource("/api/status?summary=1", statusSchema);
+  const action = useAction();
+  const [query, setQuery] = useState("");
+  const data = stats.data;
+  const visible = data?.variants.filter(row =>
+    [row.name, row.version, row.architecture, row.provider].join(" ").includes(query.trim().toLowerCase()));
+  return <>
+    {data ? <>
+      <div className="registry-stats">
+        {[
+          ["Stored artifacts", size(data.storageBytes)], ["Transferred", size(data.bytes)],
+          ["Downloads", data.downloads.toLocaleString()], ["Active on this replica", data.active.toLocaleString()],
+        ].map(([label, value]) => <div key={label}><small>{label}</small><strong>{value}</strong></div>)}
+      </div>
+      <div className="form-section inline-controls">
+        <label>Top 100 variants by traffic<input type="search" value={query} onChange={event => setQuery(event.target.value)}
+          placeholder="Box, version, provider or architecture" /></label>
+        <button className="secondary" onClick={stats.refresh}>Refresh</button>
+      </div>
+      {!visible?.length && <p>{query ? "No matching downloads." : "No recorded downloads yet."}</p>}
+      {visible?.map(row => <div className="work-row" key={[row.name,row.version,row.provider,row.architecture].join("/")}>
+        <div><strong>{row.name}</strong> · {row.version}<small>{row.provider} · {row.architecture}</small></div>
+        <div>{row.downloads.toLocaleString()} downloads · {size(row.bytes)}<small>{row.ranges.toLocaleString()} range requests</small></div>
+      </div>)}
+    </> : <LoadState {...stats} />}
+    <h3>Maintenance notice</h3>
+    {status.data ? <form className="form-section" onSubmit={event => {
+      event.preventDefault();
+      const message = new FormData(event.currentTarget).get("message");
+      void action.run(async () => {
+        await request("/api/admin/maintenance", { message });
+        status.refresh();
+      }, "Public notice updated. Reload to see the new banner.");
+    }}>
+      <label>Public message<textarea key={status.data.message} name="message" maxLength={500} defaultValue={status.data.message} /></label>
+      <p>This appears on every page. Leave blank to remove the notice. Downloads and publishing stay available.</p>
+      <div className="inline-controls"><button className="primary" disabled={action.busy}>Save notice</button><a href="/status">View status</a></div>
+      {action.feedback}
+    </form> : <LoadState {...status} />}
+  </>;
+}
+
+const services = z.object({
+  namespaces: z.array(z.string()),
+  accounts: z.array(z.object({
+    id: z.string(), name: z.string(), namespace: z.string(), createdBy: z.string(),
+    expiresAt: z.string(), revokedAt: z.nullable(z.string()), expired: z.boolean(),
+  })),
+});
+
+function Services() {
+  const { data, refresh, error } = useResource("/api/admin/services", services);
+  const action = useAction();
+  const [secret, setSecret] = useState("");
+  return <>
+    <p>Give a CI job publish access to one namespace. Access expires automatically and is independent of the creator’s account.</p>
+    {secret ? <div className="new-secret">
+      <p role="status">Save this token in your CI secret store now. You won’t see it again.</p>
+      <label>Publisher token<input readOnly autoComplete="off" value={secret} onFocus={event => event.target.select()} /></label>
+      <button className="secondary" onClick={() => setSecret("")}>Done</button>
+    </div> : !data ? <LoadState error={error} refresh={refresh} /> : data.namespaces.length ? <form className="form-section" onSubmit={event => {
+      event.preventDefault();
+      const values = new FormData(event.currentTarget);
+      void action.run(async () => {
+        const result = await request("/api/admin/services", { ...Object.fromEntries(values), days: Number(values.get("days")) });
+        setSecret(z.object({ token: z.string() }).parse(result).token);
+        refresh();
+      });
+    }}>
+      <div className="inline-controls">
+        <label>Job name<input name="name" required maxLength={80} placeholder="Nightly build" /></label>
+        <label>Namespace<select name="namespace" required defaultValue=""><option disabled value="">Select namespace</option>
+          {data.namespaces.map(ns => <option key={ns}>{ns}</option>)}</select></label>
+        <label>Lifetime in days<input type="number" name="days" defaultValue={30} required min={1} max={90} /></label>
+        <button className="primary" disabled={action.busy}>Create account</button>
+      </div>
+      {action.feedback}
+    </form> : <p>Create a namespace from <a href="?view=access">Publisher access</a> first.</p>}
+    {data?.accounts.map(item => <div className="work-row" key={item.id}>
+      <div><strong>{item.name}</strong> · {item.namespace}/*
+        <small>Created by {item.createdBy} · {item.id}</small>
+        <small>{item.revokedAt ? "Revoked " + date(item.revokedAt) : (item.expired ? "Expired " : "Expires ") + date(item.expiresAt)}</small>
+      </div>
+      {!item.revokedAt && !item.expired && <Confirm label="Revoke" danger title={`Revoke ${item.name}?`} onConfirm={async () => {
+        await request("/api/admin/services/revoke", { id: item.id });
+        setSecret("");
+        refresh();
+      }}>Jobs using this account will lose publishing access to {item.namespace} immediately.</Confirm>}
+    </div>)}
+  </>;
+}
+
+function Lifecycle() {
+  const notices = useResource("/api/admin/lifecycle", statusSchema);
+  const [name, setName] = useState("");
+  const [lifecycle, setLifecycle] = useState("deprecated");
+  const [replacement, setReplacement] = useState("");
+  const [saved, setSaved] = useState("");
+  return <>
+    <p>Deprecated boxes remain available. Retiring a box hides it from the catalogue and blocks downloads. Reactivate it to restore access to its published releases.</p>
+    <div className="form-section">
+      <div className="inline-controls">
+        <label>Box name<input value={name} placeholder="bento/ubuntu-22.04" onChange={event => setName(event.target.value)} /></label>
+        <label>Lifecycle<select value={lifecycle} onChange={event => setLifecycle(event.target.value)}>
+          <option value="active">Active</option><option value="deprecated">Deprecated</option><option value="retired">Retired</option>
+        </select></label>
+      </div>
+      {lifecycle !== "active" && <label>Replacement box (optional)<input value={replacement} placeholder="bento/ubuntu-24.04"
+        onChange={event => setReplacement(event.target.value)} /></label>}
+      {name.trim() && <Confirm label="Apply change" danger={lifecycle === "retired"} title={`Mark ${name.trim()} as ${lifecycle}?`}
+        onConfirm={async () => {
+          await request("/api/admin/lifecycle", { name: name.trim(), lifecycle, replacement: lifecycle === "active" ? "" : replacement.trim() });
+          notices.refresh();
+          setName("");
+          setReplacement("");
+          setSaved(name.trim() + " marked as " + lifecycle + ".");
+        }}>{lifecycle === "retired" ? "Existing clients will lose download access." : "The catalogue will reflect the new lifecycle."}</Confirm>}
+      {saved && <p role="status">{saved}</p>}
+    </div>
+    {!notices.data ? <LoadState {...notices} /> : notices.data.notices.map(item => <div className="work-row" key={item.name}>
+      <div><strong>{item.name}</strong> · {item.lifecycle}{item.replacement && <small>Use {item.replacement}</small>}</div>
+      <button className="secondary" onClick={() => {
+        setName(item.name);
+        setLifecycle(item.lifecycle);
+        setReplacement(item.replacement ?? "");
+      }}>Edit</button>
+    </div>)}
   </>;
 }

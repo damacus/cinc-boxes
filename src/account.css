@@ -50,3 +50,13 @@
 }
 .connection-current { margin-left: 10px; border-radius: 20px; padding: 4px 10px; font-size: .85rem; font-weight: 600; background: var(--lilac); color: var(--purple); }
 .connection-check { display: grid; justify-items: start; gap: 12px; padding: 16px; border-radius: 10px; background: #f8f4ff; }
+
+.registry-stats { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(155px, 100%), 1fr)); }
+.registry-stats > div, .notice { padding: 16px; border-radius: 10px; background: var(--lilac); overflow-wrap: anywhere; }
+.registry-stats strong { display: block; font-size: 1.65rem; font-variant-numeric: tabular-nums; }
+.notice { margin: 18px auto; max-width: 1152px; }
+.workspace div.form-section:not(.inline-controls) { display: grid; gap: 14px; }
+@media (max-width: 485px) {
+  .site-header { height: auto; flex-wrap: wrap; padding-block: 10px; }
+  .site-header nav { width: 100%; justify-content: space-between; }
+}
