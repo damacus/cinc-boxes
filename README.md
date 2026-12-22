@@ -97,3 +97,7 @@ If Vagrant cannot reach an IPv6-only guest, set
 network.
 
 [License](LICENSE)
+
+## Release evidence
+
+Follow the [launch checklist](docs/launch.md) for the release gates and reproducible verification report. The [handbook](https://damacus.github.io/cinc-boxes/releases/) explains tagged documentation, verification of the signed image index and inspection of its SPDX inventory. Browse the [registry API](https://damacus.github.io/cinc-boxes/api/) or download the [OpenAPI document](https://damacus.github.io/cinc-boxes/openapi.json).

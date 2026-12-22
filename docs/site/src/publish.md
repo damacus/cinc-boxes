@@ -40,3 +40,24 @@ Use `scripts/import-oci.mjs` with ORAS, Cosign, a trusted public key, a
 digest-pinned reference and a signed attestation. It verifies provenance and
 imports the original archive through the same publication path.
 [Signed OCI input decision](../../adr/0004-accept-signed-oci-input.md)
+
+## Publish an existing Bento build
+
+Use a clean Bento checkout with its Ruby dependencies installed and a passing build in `builds/testing_passed`. Check the configured Vagrant Cloud account in the Bento build settings. That namespace must match your Cinc grant. Have your secret manager set `VAGRANT_CLOUD_TOKEN` to a Cinc publisher credential before running the commands. Use a dedicated Vagrant home.
+
+```sh
+: "${VAGRANT_SERVER_URL:?Set the target Cinc registry origin first}"
+: "${VAGRANT_CLOUD_TOKEN:?Inject a Cinc publisher token first}"
+export VAGRANT_HOME="$(mktemp -d)"
+vagrant cloud auth whoami
+find builds/testing_passed -name '*_metadata.json'
+```
+
+Check the target origin, namespace, version and provider before publishing. From the checkout root, pass one metadata file printed above. Bento invokes stock Vagrant and releases the build. Use paths without spaces.
+
+```sh
+: "${BENTO_METADATA:?Set the path of the verified build metadata}"
+bundle exec ruby -Ilib bin/bento upload "$BENTO_METADATA"
+```
+
+Check the released variant in the catalogue. Use a separate consumer credential to repeat the [named install]({{ '/migration/' | relative_url }}). CI service accounts publish within one namespace and cannot download archives. If a release already contains different bytes for the same variant, increment the version.

@@ -5,10 +5,14 @@ on:
     branches: [main]
     paths:
       - docs/**
+      - .github/workflows/pages.yaml
   push:
     branches: [main]
     paths:
       - docs/**
+      - .github/workflows/pages.yaml
+  release:
+    types: [published]
   workflow_dispatch:
 
 permissions:
@@ -30,7 +34,7 @@ jobs:
           persist-credentials: false
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6
         id: pages
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.event_name != 'release'
       - uses: ruby/setup-ruby@13841a643d859a0b8166ebb0211afbf488121be4 # v1
         with:
           ruby-version: '3.4'
@@ -42,12 +46,49 @@ jobs:
       - name: Build and verify Bridgetown
         working-directory: docs/site
         env:
+          DOCS_VERSION: ${{ github.event.release.tag_name || 'the development branch' }}
           DOCS_BASE_PATH: ${{ github.event_name == 'pull_request' && format('/{0}', github.event.repository.name) || steps.pages.outputs.base_path }}
         run: bundle exec ruby bin/build
+      - name: Package the tagged documentation and API contract
+        if: github.event_name == 'release'
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          test "$TAG" = "v$(node -p 'require("./package.json").version')"
+          mkdir release-docs
+          tar -czf "release-docs/cinc-boxes-$TAG-docs.tar.gz" -C docs/site/output .
+          cp docs/site/output/openapi.json "release-docs/cinc-boxes-$TAG-openapi.json"
+          cd release-docs
+          sha256sum ./*.tar.gz ./*.json > SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: github.event_name == 'release'
+        with:
+          name: release-docs
+          path: release-docs/
+          if-no-files-found: error
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         with:
           path: docs/site/output
+
+  release-docs:
+    if: github.event_name == 'release'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Attach the versioned handbook and checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" --name release-docs --dir release-docs
+          cd release-docs
+          sha256sum --check SHA256SUMS
+          gh release upload "$TAG" ./*.tar.gz ./*.json SHA256SUMS
 
   deploy:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
@@ -68,7 +109,7 @@ jobs:
         run: |
           base="${PAGES_URL%/}"
           test -n "$base"
-          for path in '' quickstart/ assets/cinc/theme.css; do
+          for path in '' quickstart/ migration/ api/ openapi.json recovery/ troubleshooting/ releases/ assets/cinc/theme.css; do
             status=$(curl --fail --silent --show-error --retry 5 --retry-all-errors \
               --max-time 15 --output /dev/null --write-out '%{http_code}' "$base/$path")
             if [ "$status" != 200 ]; then

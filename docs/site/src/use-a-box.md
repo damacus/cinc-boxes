@@ -46,7 +46,17 @@ driver:
   box_version: "1.0.0"
   provider: virtualbox
   box_arch: arm64
+provisioner:
+  name: dummy
+platforms:
+  - name: ubuntu-24.04
+suites:
+  - name: default
 ```
+
+Save this as `kitchen.yml` in an empty directory and run `kitchen list`.
+Check that the default Ubuntu instance uses Vagrant before running
+`kitchen create`. Run `kitchen destroy` when you finish with the VM.
 
 For native Parallels or VirtualBox drivers, check the driver version and
 catalogue capabilities first. Where supported, Test Kitchen can consume a

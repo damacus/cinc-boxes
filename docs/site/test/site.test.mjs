@@ -51,3 +51,72 @@ test("the theme stylesheet URL carries the digest of the generated stylesheet", 
   const css = await readFile(new URL("assets/cinc/theme.css", output));
   assert.equal(url.searchParams.get("v"), createHash("sha256").update(css).digest("hex"));
 });
+
+test("the handbook identifies its version and links to every operational guide", async () => {
+  const home = await readPage("");
+  assert.ok(home.includes("Documentation for " + (process.env.DOCS_VERSION || "the development branch")));
+  for (const route of ["migration","api","recovery","troubleshooting","releases"]) {
+    const html = await readPage(route+"/");
+    assert.ok(html.includes(`href="${base}/${route}/" aria-current="page"`),route);
+    assert.match(html,/<title>[^<]+ · Cinc Boxes<\/title>/);
+    assert.doesNotMatch(html,/{%|Liquid error/);
+  }
+});
+
+test("every published operation has a unique navigable entry in the API reference",async()=>{
+  const page = await readPage("api/");
+  const spec = JSON.parse(await readFile(new URL("openapi.json",output),"utf8"));
+  assert.equal(spec.openapi,"3.0.3");
+  const pkg = JSON.parse(await readFile(new URL("../../../package.json",import.meta.url),"utf8"));
+  assert.equal(spec.info.version,pkg.version);
+  assert.ok(page.includes(`href="${base}/openapi.json"`));
+  const ids = new Set();
+  for (const [path,methods] of Object.entries(spec.paths)) {
+    for (const [method,op] of Object.entries(methods)) {
+      assert.ok(!ids.has(op.operationId),op.operationId);
+      ids.add(op.operationId);
+      assert.ok(page.includes(`id="${op.operationId}"`),op.operationId);
+      assert.ok(page.includes(method.toUpperCase()+" "+path),path);
+      for (const [,key] of path.matchAll(/{(\w+)}/g)) {
+        assert.ok(op.parameters.some(p=>p.in==="path" && p.name===key && p.required),key);
+      }
+      for (const security of op.security) {
+        for (const key of Object.keys(security)) assert.ok(spec.components.securitySchemes[key]);
+      }
+    }
+  }
+  assert.ok(spec.paths["/api/publish/uploads/{id}/parts/{part}"].put);
+  assert.ok(spec.paths["/api/admin/services"].post);
+  assert.ok(spec.paths["/api/v2/vagrant/{namespace}/{box}"].get);
+});
+
+test("archive range support and publisher responses match the registry", async () => {
+  const { paths, components } = JSON.parse(await readFile(new URL("openapi.json", output), "utf8"));
+  for (const path of Object.keys(paths).filter(key => key.startsWith("/artifacts/"))) {
+    const { head, get } = paths[path];
+    assert.ok(get.responses["206"] && get.responses["416"]);
+    assert.equal(head.responses["206"], undefined);
+    assert.ok(!head.parameters.some(param => param.name.toLowerCase() === "range"));
+  }
+  for (const path of ["/api/publish/boxes", "/api/publish/versions"]) {
+    const { responses } = paths[path].post;
+    assert.ok(responses["201"] && responses["409"]);
+    assert.equal(responses["200"], undefined);
+  }
+  assert.equal(components.schemas.Upload.properties.sha256.nullable, true);
+});
+
+test("binary requests declare their length and download access depends on configuration", async () => {
+  const { paths } = JSON.parse(await readFile(new URL("openapi.json", output), "utf8"));
+  for (const methods of Object.values(paths)) {
+    for (const operation of Object.values(methods)) {
+      if (operation.requestBody?.content["application/octet-stream"]) {
+        assert.ok(operation.parameters.some(p => p.name === "Content-Length" && p.in === "header" && p.required));
+      }
+      if (operation["x-access"] === "Download") {
+        assert.deepEqual(operation.security, [{Token: []}, {Session: []}, {}]);
+        assert.match(operation.description, /BOX_REQUIRE_AUTH=false/);
+      }
+    }
+  }
+});

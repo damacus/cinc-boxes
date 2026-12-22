@@ -49,3 +49,7 @@ Bridgetown::Hooks.register :pages, :post_read do |resource|
     "](#{prefix}/adr/#{suffix})"
   end
 end
+
+Bridgetown::Hooks.register :site, :pre_render do |site|
+  site.data["cinc_theme"]["version"] = ENV.fetch("DOCS_VERSION", "the development branch")
+end

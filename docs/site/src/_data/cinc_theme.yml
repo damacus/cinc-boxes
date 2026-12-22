@@ -1,3 +1,5 @@
+site_title: Cinc Boxes
+description: Guides for using, publishing and operating Cinc Boxes.
 source_url: https://github.com/damacus/cinc-boxes
 primary:
   - label: Quickstart
@@ -17,6 +19,21 @@ sidebar:
   - label: Deploy the registry
     url: /deploy/
     section: deploy
+  - label: Move from Vagrant Cloud
+    url: /migration/
+    section: migration
+  - label: API reference
+    url: /api/
+    section: api
+  - label: Troubleshooting
+    url: /troubleshooting/
+    section: troubleshooting
+  - label: Incident response
+    url: /recovery/
+    section: recovery
+  - label: Releases and verification
+    url: /releases/
+    section: releases
   - label: Architecture
     url: /architecture/
     section: architecture
