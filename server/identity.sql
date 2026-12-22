@@ -12,6 +12,33 @@ CREATE TABLE IF NOT EXISTS web_sessions (
   expires_at timestamptz NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS account_identities (
+  id text PRIMARY KEY CHECK (id ~ '^(github|gitlab):[0-9]+$'),
+  user_id text NOT NULL REFERENCES accounts(id),
+  login text NOT NULL,
+  provider text GENERATED ALWAYS AS (split_part(id, ':', 1)) STORED,
+  UNIQUE (user_id, provider)
+);
+
+-- Each pre-linking account was its own provider identity. Never recreate
+-- a detached identity on a later schema upgrade or refresh an old session.
+INSERT INTO account_identities(id, user_id, login)
+SELECT id,id,login FROM accounts a WHERE id ~ '^(github|gitlab):[0-9]+$'
+  AND NOT EXISTS (SELECT 1 FROM account_identities WHERE user_id=a.id)
+ON CONFLICT DO NOTHING;
+ALTER TABLE web_sessions ADD COLUMN IF NOT EXISTS identity_id text;
+ALTER TABLE web_sessions ADD COLUMN IF NOT EXISTS authenticated_at timestamptz;
+UPDATE web_sessions SET identity_id=user_id WHERE identity_id IS NULL;
+
+CREATE TABLE IF NOT EXISTS oauth_states (
+  state_sha256 text PRIMARY KEY,
+  provider text NOT NULL,
+  session_sha256 text REFERENCES web_sessions(token_sha256) ON DELETE CASCADE,
+  connections boolean NOT NULL,
+  expires_at timestamptz NOT NULL
+);
+CREATE INDEX IF NOT EXISTS oauth_states_expiry ON oauth_states(expires_at);
+
 CREATE TABLE IF NOT EXISTS cli_codes (
   token_sha256 text PRIMARY KEY,
   user_id text UNIQUE NOT NULL REFERENCES accounts(id),

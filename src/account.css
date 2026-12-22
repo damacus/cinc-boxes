@@ -48,3 +48,5 @@
   .site-header { height: auto; flex-wrap: wrap; padding-block: 10px; }
   .site-header nav { width: 100%; justify-content: space-between; }
 }
+.connection-current { margin-left: 10px; border-radius: 20px; padding: 4px 10px; font-size: .85rem; font-weight: 600; background: var(--lilac); color: var(--purple); }
+.connection-check { display: grid; justify-items: start; gap: 12px; padding: 16px; border-radius: 10px; background: #f8f4ff; }

@@ -88,6 +88,25 @@ before adding it to `BOX_ADMIN_IDS`. Restart all replicas after changing
 the administrator list. To recover access, an operator can update that list
 with a verified replacement account and roll the deployment.
 
+### Connect both sign-in providers
+
+Sign in with the original account first. Open **Account → Connected accounts**
+and connect the other provider there. Signing in separately with the other
+provider first creates an independent account. Cinc Boxes never combines
+accounts by email or login name. If a sign-in already belongs to another
+account, the connection is refused.
+
+Both sign-ins use one registry account ID, the same publisher grants and
+the same CLI tokens. Use the registry account ID for administrator configuration
+and CLI login. Verify the connected sign-ins before granting access, since
+the registry ID stays fixed when a connection changes.
+
+Connection changes require a sign-in within the past ten minutes. To remove
+a connection, sign in with the provider you want to keep. The current
+sign-in and the administrator's original identity stay connected.
+Removing a connection expires its web sessions. Revoke any unwanted
+CLI tokens separately.
+
 At `/admin`, grant a signed-in account access to its namespace. Test the new
 publisher token before revoking the corresponding legacy grant. Revoked
 legacy grants stay disabled across restarts. Remove retired credentials from

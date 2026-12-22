@@ -8,8 +8,13 @@ const tokens = z.array(z.object({
   lastUsedAt: z.nullable(z.string()), revokedAt: z.nullable(z.string()),
 }));
 
+const provider = z.enum(["github", "gitlab"]);
 export const accountSchema = z.object({
-  providers: z.array(z.string()), protected: z.boolean(),
+  providers: z.array(provider), protected: z.boolean(),
+  recentProof: z.optional(z.boolean()),
+  identities: z.optional(z.array(z.object({
+    id: z.string(), provider, login: z.string(), current: z.boolean(), canUnlink: z.boolean(),
+  }))),
   user: z.nullable(z.extend(person, { admin: z.boolean() })),
   namespaces: z.array(z.string()), tokens,
   drafts: z.array(z.object({ box: z.string(), version: z.string(), status: z.string() })),
@@ -23,7 +28,7 @@ export const accountSchema = z.object({
 export type Account = z.infer<typeof accountSchema>;
 
 export const accessSchema = z.object({
-  users: z.array(person), tokens,
+  users: z.array(z.extend(person, { identities: z.array(person) })), tokens,
   legacyGrants: z.array(z.object({ id: z.string(), namespace: z.string(), grantedAt: z.string() })),
   grants: z.array(z.object({ userId: z.string(), namespace: z.string(), grantedAt: z.string() })),
 });

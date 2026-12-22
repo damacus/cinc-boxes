@@ -6,7 +6,7 @@ import { z } from "zod/mini";
 const schema = (await Promise.all(["schema.sql", "identity.sql", "delivery.sql"].map(
   file => readFile(new URL(file, import.meta.url), "utf8"),
 ))).join("\n");
-const schemaVersion = 4;
+const schemaVersion = 5;
 const { Pool } = pg;
 
 export interface DatabaseClient {
