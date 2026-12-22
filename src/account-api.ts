@@ -16,6 +16,7 @@ export const accountSchema = z.object({
   uploads: z.array(z.object({
     box: z.string(), version: z.string(), provider: z.string(), architecture: z.string(),
     status: z.string(), lastActivity: z.string(), bytes: z.number(), uploaded: z.number(),
+    stockUpload: z.boolean(), resumable: z.boolean(),
   })),
 });
 

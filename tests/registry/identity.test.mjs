@@ -62,6 +62,15 @@ test("provider-bound accounts, grants, audit, token scope, one-time exchange and
   assert.equal((await call(grants, owner, grant, "https://elsewhere.example")).status, 403);
   assert.equal((await call(grants, owner, grant)).status, 200);
   assert.deepEqual((await account()).namespaces, [namespace]);
+  const boxName = namespace + "/fixture";
+  await db.query("INSERT INTO boxes(name,namespace,description) VALUES ($1,$2,'fixture')", [boxName, namespace]);
+  await db.query("INSERT INTO releases(box_name,version) VALUES ($1,'1.0.0')", [boxName]);
+  await db.query(`INSERT INTO upload_sessions(id,box_name,version,provider,architecture,staging_key,bytes,stock_upload)
+    VALUES ($1,$3,'1.0.0','virtualbox','amd64',$1::uuid::text,42,true),
+           ($2,$3,'1.0.0','virtualbox','arm64',$2::uuid::text,42,false)`, [randomUUID(), randomUUID(), boxName]);
+  const { uploads } = await account();
+  assert.equal(uploads.find(upload => upload.stockUpload).resumable, false);
+  assert.equal(uploads.find(upload => !upload.stockUpload).resumable, true);
   assert.equal((await call("/api/publish/boxes", publisher)).status, 200);
   assert.equal((await call("/api/publish/boxes", publisher, {}, "https://other.example")).status, 403);
   const boxes = token => http(local + "/api/publish/boxes", { headers: { Authorization: "Bearer " + token } });

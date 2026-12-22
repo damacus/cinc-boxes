@@ -153,16 +153,17 @@ function Namespaces({ account }: { account: Account }) {
 
 function Uploads({ account, refresh }: { account: Account; refresh: () => void }) {
   return <>
-    <p>Up to 100 recent uploads. Select the original file to resume an interrupted upload. <button className="text-button" onClick={refresh}>Refresh</button></p>
+    <p>Up to 100 recent uploads. Select the original file to resume a browser upload. <button className="text-button" onClick={refresh}>Refresh</button></p>
     {!account.uploads.length && <p>No uploads yet.</p>}
     {account.uploads.map((item, index) => <div className="work-row" key={index}>
       <div><strong>{item.box}</strong> · {item.version}
         <small>{item.provider} · {item.architecture} · {date(item.lastActivity)}</small>
         {item.status === "open" && <progress aria-label={`Upload progress for ${item.box} ${item.version}`} value={item.uploaded} max={item.bytes} />}
         <small>{item.status} · {item.uploaded.toLocaleString()} of {item.bytes.toLocaleString()} bytes</small>
+        {item.stockUpload && item.status === "open" && <small>If interrupted, retry the publish command in Vagrant.</small>}
       </div>
       <a href={publishLink(item) + "&" + new URLSearchParams({ provider: item.provider, architecture: item.architecture }).toString()}>
-        {item.status === "open" ? "Resume" : "View version"}
+        {item.resumable ? "Resume" : "View version"}
       </a>
     </div>)}
   </>;

@@ -145,11 +145,15 @@ async function account(db: DatabaseClient, request: IncomingMessage, env: Env) {
   const namespaces = await db.query("SELECT namespace FROM publisher_grants WHERE user_id=$1 ORDER BY namespace", [user.id]);
   const drafts = await db.query(`SELECT box_name AS box, version, status FROM releases JOIN boxes ON box_name=name
     JOIN publisher_grants USING(namespace) WHERE user_id=$1 AND status <> 'published' ORDER BY box_name,version`, [user.id]);
-  const uploads = await db.query(`SELECT box_name AS box, version, provider, architecture, status,
+  const uploads = await db.query(`SELECT box_name AS box, version, provider, architecture, s.status,
+    stock_upload AS "stockUpload",
+    (NOT stock_upload AND s.status='open' AND r.status='draft'
+      AND last_activity >= statement_timestamp() - interval '24 hours') AS resumable,
     last_activity AS "lastActivity", bytes::float8 AS bytes,
-    CASE WHEN status='completed' THEN bytes ELSE
+    CASE WHEN s.status='completed' THEN bytes ELSE
       (SELECT COALESCE(sum(p.bytes),0) FROM upload_parts p WHERE p.session_id=s.id) END::float8 AS uploaded
-    FROM upload_sessions s JOIN boxes ON box_name=name JOIN publisher_grants USING(namespace)
+    FROM upload_sessions s JOIN releases r USING(box_name,version)
+    JOIN boxes ON box_name=name JOIN publisher_grants USING(namespace)
     WHERE user_id=$1 ORDER BY last_activity DESC LIMIT 100`, [user.id]);
   return { ...common, namespaces: namespaces.rows.map(row => row.namespace), tokens: await tokens(db, user.id),
     drafts: drafts.rows, uploads: uploads.rows };
