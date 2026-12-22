@@ -36,7 +36,8 @@ async function currentUser(db: DatabaseClient, request: IncomingMessage, env: En
   if (!hash) return null;
   const { rows: [row] } = await db.query(`SELECT id, login,
     NOT EXISTS (SELECT FROM account_identities WHERE user_id=accounts.id)
-    OR EXISTS (SELECT FROM account_identities WHERE user_id=accounts.id AND id=accounts.id) AS anchored
+    OR EXISTS (SELECT FROM account_identities WHERE user_id=accounts.id
+      AND id=COALESCE(accounts.anchor_id,accounts.id)) AS anchored
     FROM accounts JOIN web_sessions ON user_id=id
     WHERE token_sha256=$1 AND expires_at > statement_timestamp()`, [hash]);
   return row ? { id: String(row.id), login: String(row.login), admin: row.anchored === true && administrator(String(row.id), env) } : null;
@@ -92,16 +93,23 @@ type Proof = { actor: string; identity: string };
 const recentSession = `authenticated_at > statement_timestamp() - interval '10 minutes'
   AND expires_at > statement_timestamp()`;
 
-async function proof(db: DatabaseClient, request: IncomingMessage): Promise<Proof | null> {
+export async function lockAccount(db: DatabaseClient, request: IncomingMessage) {
   const hash = sessionDigest(request);
   if (!hash) return null;
-  // Serialise disconnects on the account, then re-read the session in case
-  // a concurrent change invalidated it while we waited for the lock.
+  // Re-read the session in a separate statement after taking the account
+  // lock. A disconnect may have invalidated it while we waited.
   await db.query(`SELECT id FROM accounts JOIN web_sessions ON user_id=id
     WHERE token_sha256=$1 FOR UPDATE OF accounts`, [hash]);
+  return hash;
+}
+
+async function proof(db: DatabaseClient, request: IncomingMessage, recent = true): Promise<Proof | null> {
+  const hash = await lockAccount(db, request);
+  if (!hash) return null;
   const { rows: [row] } = await db.query(`SELECT user_id, identity_id FROM web_sessions
     JOIN account_identities USING (user_id) WHERE token_sha256=$1 AND id=identity_id
-      AND ${recentSession} FOR UPDATE OF web_sessions`, [hash]);
+      AND expires_at > statement_timestamp() AND (NOT $2::boolean OR (${recentSession}))
+      FOR UPDATE OF web_sessions`, [hash, recent]);
   return row ? { actor: String(row.user_id), identity: String(row.identity_id) } : null;
 }
 
@@ -112,9 +120,10 @@ async function disconnect(db: DatabaseClient, request: IncomingMessage, name: st
   if (!providers(env).some(provider => identity.startsWith(provider.name + ":"))) {
     problem(409, "Your current sign-in provider is disabled. Keep the other sign-in connected.");
   }
-  const { rows: [target] } = await db.query(`SELECT id FROM account_identities
-    WHERE user_id=$1 AND provider=$2`, [actor, name]);
-  if (!target || target.id === identity || (actor === target.id && administrator(actor, env))) {
+  const { rows: [target] } = await db.query(`SELECT i.id, COALESCE(a.anchor_id,a.id) AS anchor
+    FROM account_identities i JOIN accounts a ON i.user_id=a.id
+    WHERE i.user_id=$1 AND i.provider=$2`, [actor, name]);
+  if (!target || target.id === identity || (target.anchor === target.id && administrator(actor, env))) {
     problem(409, "Keep the current sign-in and administrator identity connected.");
   }
   await db.query("DELETE FROM account_identities WHERE id=$1", [target.id]);
@@ -140,9 +149,9 @@ async function signIn(db: DatabaseClient, request: IncomingMessage, id: string, 
     await db.query("UPDATE account_identities SET login=$2 WHERE id=$1", [id, login]);
     await db.query("UPDATE accounts SET login=$2 WHERE id=$1", [actor, login]);
   } else {
-    const created = await db.query("INSERT INTO accounts (id,login) VALUES ($1,$2) ON CONFLICT DO NOTHING", [id, login]);
+    const created = await db.query("INSERT INTO accounts (id,login,anchor_id) VALUES ($1,$2,$1) ON CONFLICT DO NOTHING", [id, login]);
     actor = created.rowCount ? id : randomUUID();
-    if (!created.rowCount) await db.query("INSERT INTO accounts (id,login) VALUES ($1,$2)", [actor, login]);
+    if (!created.rowCount) await db.query("INSERT INTO accounts (id,login,anchor_id) VALUES ($1,$2,$3)", [actor, login, id]);
     await db.query("INSERT INTO account_identities (id,user_id,login) VALUES ($1,$2,$3)", [id, actor, login]);
   }
   await db.query("DELETE FROM web_sessions WHERE expires_at<=now() OR token_sha256=$1", [sessionDigest(request)]);
@@ -180,17 +189,22 @@ async function oauth(request: IncomingMessage, response: ServerResponse, url: UR
     const state = secret();
     const verifier = secret();
     await db.transaction(async client => {
+      let expected: string | null = null;
       if (linkProvider) {
         const verified = await proof(client, request);
         if (!verified) problem(403, "Sign in again before connecting another account.");
         const exists = await client.query("SELECT 1 FROM account_identities WHERE user_id=$1 AND provider=$2",
           [verified.actor, name]);
         if (exists.rowCount) problem(409, "This provider is already connected.");
+      } else if (url.searchParams.get("continue") === "connections") {
+        const session = await proof(client, request, false);
+        if (!session || !session.identity.startsWith(name + ":")) problem(403, "Verify your current sign-in.");
+        expected = session.identity;
       }
       await client.query("DELETE FROM oauth_states WHERE expires_at <= now()");
-      await client.query(`INSERT INTO oauth_states (state_sha256,provider,session_sha256,connections,expires_at)
-        VALUES ($1,$2,$3,$4,now()+interval '10 minutes')`, [digest(state + ":" + verifier), name,
-        linkProvider ? sessionDigest(request) : null, url.searchParams.get("continue") === "connections"]);
+      await client.query(`INSERT INTO oauth_states (state_sha256,provider,session_sha256,connections,expected_identity,expires_at)
+        VALUES ($1,$2,$3,$4,$5,now()+interval '10 minutes')`, [digest(state + ":" + verifier), name,
+        linkProvider || expected ? sessionDigest(request) : null, expected !== null, expected]);
     });
     const params = new URLSearchParams({ client_id: provider.client, redirect_uri: redirect, state,
       response_type: "code", scope: provider.scope, code_challenge_method: "S256",
@@ -207,8 +221,8 @@ async function oauth(request: IncomingMessage, response: ServerResponse, url: UR
   if (!state || !verifier) problem(400, "Restart sign-in.");
   const { rows: [flow] } = await db.query(`DELETE FROM oauth_states WHERE state_sha256=$1 AND provider=$2
     AND (session_sha256 IS NULL OR session_sha256=$3) AND expires_at>statement_timestamp()
-    RETURNING session_sha256, connections`, [digest(state + ":" + verifier), name, sessionDigest(request)]);
-  if (!flow) problem(400, "Restart sign-in.");
+    RETURNING session_sha256, connections, expected_identity`, [digest(state + ":" + verifier), name, sessionDigest(request)]);
+  if (!flow || (flow.connections && !flow.expected_identity)) problem(400, "Restart sign-in.");
   const clearState = setCookie(origin, stateKey, "", 0);
   response.setHeader("Set-Cookie", clearState);
   if (!code && flow.session_sha256) {
@@ -228,6 +242,21 @@ async function oauth(request: IncomingMessage, response: ServerResponse, url: UR
   const login = name === "github" ? profile.login : profile.username;
   if (!Number.isSafeInteger(profile.id) || Number(profile.id) < 0 || typeof login !== "string" || !login) problem(502, "Invalid sign-in profile.");
   const id = name + ":" + String(profile.id);
+  if (flow.connections) {
+    const error = await db.transaction(async client => {
+      const verified = await proof(client, request, false);
+      if (!verified || verified.identity !== flow.expected_identity) return "expired";
+      if (id !== verified.identity) {
+        await audit(client, verified.actor, "identity.mismatch", verified.identity);
+        return "mismatch";
+      }
+      await client.query("UPDATE web_sessions SET authenticated_at=now() WHERE token_sha256=$1", [flow.session_sha256]);
+      await audit(client, verified.actor, "identity.verify", id);
+      return null;
+    });
+    response.writeHead(303, { Location: connections + (error ? "&error=" + error : "") }).end();
+    return;
+  }
   if (flow.session_sha256) {
     const error = await db.transaction(client => connect(client, request, id, login, env));
     response.writeHead(303, { Location: connections + (error ? "&error=" + error : "&linked=" + name) }).end();
@@ -235,7 +264,7 @@ async function oauth(request: IncomingMessage, response: ServerResponse, url: UR
   }
   const session = "session_" + secret();
   await db.transaction(client => signIn(client, request, id, login, session));
-  response.writeHead(303, { Location: flow.connections ? connections : "/account",
+  response.writeHead(303, { Location: "/account",
     "Set-Cookie": [clearState, setCookie(origin, sessionName, session, 43200)] }).end();
 }
 
@@ -250,13 +279,14 @@ async function account(db: DatabaseClient, request: IncomingMessage, env: Env) {
   const common = { user, providers: providers(env).map(provider => provider.name), protected: env.BOX_REQUIRE_AUTH !== "false" };
   if (!user) return { ...common, identities: [], recentProof: false, namespaces: [], tokens: [], uploads: [], drafts: [] };
   const linked = await db.query(`SELECT id,provider,login,identity_id=id AS active,
+    id=(SELECT COALESCE(anchor_id,id) FROM accounts WHERE id=$1) AS anchor,
     (${recentSession}) AS recent FROM account_identities JOIN web_sessions USING(user_id)
     WHERE user_id=$1 AND token_sha256=$2 ORDER BY provider`, [user.id, sessionDigest(request)]);
   const activeProvider = linked.rows.find(row => row.active)?.provider;
   const enabled = common.providers.some(name => name === activeProvider);
   const identities = linked.rows.map(row => ({
     id: row.id, provider: row.provider, login: row.login, current: row.active === true,
-    canUnlink: enabled && row.active === false && !(user.admin && row.id === user.id) && linked.rows.length > 1,
+    canUnlink: enabled && row.active === false && !(user.admin && row.anchor) && linked.rows.length > 1,
   }));
   const recentProof = linked.rows.some(row => row.active && row.recent);
   const namespaces = await db.query("SELECT namespace FROM publisher_grants WHERE user_id=$1 ORDER BY namespace", [user.id]);
@@ -434,6 +464,7 @@ export async function identityRoute(request: IncomingMessage, response: ServerRe
   }
   const value = await db.transaction(async client => {
     if (cli) return exchange(client, data);
+    await lockAccount(client, request);
     const actor = path.startsWith("/api/admin/") ? await requireAdmin(client, request, env) :
       (await currentUser(client, request, env))?.id;
     if (!actor) problem(401, "Sign in to continue.");

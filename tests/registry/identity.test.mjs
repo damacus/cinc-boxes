@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { once } from "node:events";
+import { setTimeout as delay } from "node:timers/promises";
 import { readFile } from "node:fs/promises";
 import { createHash, randomInt, randomUUID } from "node:crypto";
 import { createRegistry } from "../../server/index.mts";
@@ -194,6 +195,39 @@ test("provider-bound accounts, grants, audit, token scope, one-time exchange and
     assert.deepEqual(views.map(item => item.identities.length).sort(), [0, 1]);
     profileId = id;
   });
+  await t.test("pending credentials and moderation recheck their session after a disconnect", async () => {
+    profileId = id + 5;
+    const first = await login("github");
+    const finish = await link(first, "gitlab");
+    assert.equal((await finish()).status, 303);
+    const second = await login("gitlab");
+    const actor = (await view(second)).user.id;
+    async function waiting(pattern, count) {
+      const deadline = Date.now() + 5000;
+      while (Date.now() < deadline) {
+        const result = await db.query(`SELECT pid FROM pg_stat_activity WHERE datname=current_database()
+          AND wait_event_type='Lock' AND query LIKE $1`, [pattern]);
+        if (result.rowCount >= count) return;
+        await delay(10);
+      }
+      assert.fail("Timed out waiting for blocked database operations: " + pattern);
+    }
+    let requests;
+    await db.transaction(async client => {
+      // Stop the disconnect at its DELETE, after it owns the account lock.
+      await client.query("LOCK TABLE account_identities IN SHARE MODE");
+      const disconnect = unlink(first, "gitlab");
+      await waiting("DELETE FROM account_identities%", 1);
+      requests = Promise.all([disconnect, call("/api/account/code", second, {}),
+        call("/api/account/tokens", second, { name: "race", scope: "publish" }),
+        call("/api/admin/releases", second, { name: boxName, version: "1.0.0", action: "revoke", reason: "race" })]);
+      await waiting("SELECT id FROM accounts JOIN web_sessions%FOR UPDATE OF accounts%", 3);
+    });
+    assert.deepEqual((await requests).map(reply => reply.status), [200, 401, 401, 401]);
+    assert.equal((await db.query("SELECT 1 FROM cli_codes WHERE user_id=$1", [actor])).rowCount, 0);
+    assert.deepEqual((await view(first)).tokens, []);
+    profileId = id;
+  });
   await t.test("re-registering a detached original ID cannot recover the original account", async () => {
     const initial = await login("gitlab");
     profileId = id + 3;
@@ -203,7 +237,8 @@ test("provider-bound accounts, grants, audit, token scope, one-time exchange and
     assert.equal((await unlink(alternate, "gitlab")).status, 200);
     assert.equal((await view(initial)).user, null);
     profileId = id;
-    const detached = await view(await login("gitlab"));
+    const registered = await login("gitlab");
+    const detached = await view(registered);
     assert.notEqual(detached.user.id, userId);
     assert.deepEqual(detached.tokens, []);
     assert.equal((await view(alternate)).user.id, userId);
@@ -213,6 +248,19 @@ test("provider-bound accounts, grants, audit, token scope, one-time exchange and
       [{ id: "github:" + (id + 3), login: "sam" }]);
     assert.deepEqual(users.find(user => user.id === detached.user.id).identities,
       [{ id: userId, login: "sam" }]);
+    env.BOX_ADMIN_IDS = admin + "," + userId;
+    assert.equal((await view(alternate)).user.admin, false);
+    assert.equal((await view(registered)).user.admin, false);
+    env.BOX_ADMIN_IDS = admin + "," + detached.user.id;
+    assert.equal((await call("/api/admin/access", registered)).status, 200);
+    profileId = id + 6;
+    const attach = await link(registered, "github");
+    assert.equal((await attach()).status, 303);
+    const second = await login("github");
+    assert.ok((await view(second)).identities.every(identity => !identity.canUnlink));
+    assert.equal((await unlink(second, "gitlab")).status, 409);
+    env.BOX_ADMIN_IDS = admin;
+    profileId = id;
   });
   const stale = await link(owner, "gitlab");
   await db.query("UPDATE web_sessions SET authenticated_at=now()-interval '11 minutes' WHERE user_id=$1", [admin]);
@@ -220,6 +268,33 @@ test("provider-bound accounts, grants, audit, token scope, one-time exchange and
   assert.equal((await stale()).headers.get("location"), "/account?view=connections&error=expired");
   assert.equal((await call("/api/account/link", owner, { provider: "gitlab" })).status, 403);
   assert.equal((await unlink(owner, "github")).status, 403);
+  await t.test("verification refreshes only the initiating session and exact provider identity", async () => {
+    const path = "/auth/github?continue=connections";
+    assert.equal((await call(path, "")).status, 403);
+    assert.equal((await call("/auth/gitlab?continue=connections", owner)).status, 403);
+    const other = await login("github");
+    async function verify() {
+      const start = await call(path, owner);
+      const state = new URL(start.headers.get("location")).searchParams.get("state");
+      const cookie = start.headers.get("set-cookie").split(";")[0];
+      return session => call("/auth/github/callback?state=" + state + "&code=test", session + "; " + cookie);
+    }
+    const wrong = await verify();
+    assert.equal((await wrong(other)).status, 400);
+    profileId = id + 7;
+    const mismatch = await wrong(owner);
+    assert.equal(mismatch.headers.get("location"), "/account?view=connections&error=mismatch");
+    assert.ok(!mismatch.headers.get("set-cookie").includes("cinc_session="));
+    assert.equal((await view(owner)).recentProof, false);
+    assert.equal((await db.query("SELECT 1 FROM account_identities WHERE id=$1", ["github:" + profileId])).rowCount, 0);
+    profileId = id;
+    const right = await verify();
+    const refreshed = await right(owner);
+    assert.equal(refreshed.headers.get("location"), "/account?view=connections");
+    assert.ok(!refreshed.headers.get("set-cookie").includes("cinc_session="));
+    assert.equal((await view(owner)).recentProof, true);
+    assert.equal((await right(owner)).status, 400);
+  });
   await db.query("UPDATE web_sessions SET expires_at=now() WHERE user_id=$1", [admin]);
   assert.equal((await call("/api/admin/audit", owner)).status, 401);
 });
@@ -238,7 +313,12 @@ test("schema upgrade preserves existing provider IDs, roles and sessions without
       INSERT INTO accounts VALUES ('github:11','same'),('gitlab:11','same');
       INSERT INTO web_sessions VALUES ('seed','github:11',now()+interval '1 hour')`);
     await client.query(sql);
+    const uuid = randomUUID();
+    await client.query("INSERT INTO accounts(id,login) VALUES ($1,'existing')", [uuid]);
+    await client.query(`INSERT INTO identity_events(actor,action,target,reason)
+      VALUES ($1,'sign-in','github:12',''),($1,'sign-in','gitlab:13','')`, [uuid]);
     await client.query(sql);
+    assert.equal((await client.query("SELECT anchor_id FROM accounts WHERE id=$1", [uuid])).rows[0].anchor_id, "github:12");
     assert.deepEqual((await client.query("SELECT id,user_id FROM account_identities ORDER BY id")).rows,
       [{ id:"github:11", user_id:"github:11" }, { id:"gitlab:11", user_id:"gitlab:11" }]);
     assert.deepEqual((await client.query("SELECT identity_id,authenticated_at FROM web_sessions")).rows,

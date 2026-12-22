@@ -2,7 +2,7 @@ import type { IncomingMessage } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
 import { HttpError, problem } from "./archives.mts";
 import type { Database, DatabaseClient, RegistryBox } from "./database.mts";
-import { audit, checkOrigin, downloadAllowed, requireAdmin } from "./identity.mts";
+import { audit, checkOrigin, downloadAllowed, lockAccount, requireAdmin } from "./identity.mts";
 
 export async function moderate(db: Database, request: IncomingMessage, env: NodeJS.ProcessEnv, origin: string,
   url: URL, readJson: (request: IncomingMessage) => Promise<Record<string, unknown>>) {
@@ -27,6 +27,7 @@ export async function moderate(db: Database, request: IncomingMessage, env: Node
     problem(400, "Specify a release, a moderation action and a reason of up to 1000 characters.");
   }
   return db.transaction(async client => {
+    await lockAccount(client, request);
     const actor = await requireAdmin(client, request, env);
     const changed = await client.query(`
       UPDATE releases SET revoked_at=CASE WHEN $3 THEN now() END, revocation_reason=CASE WHEN $3 THEN $4::text END

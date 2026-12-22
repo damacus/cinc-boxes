@@ -165,7 +165,8 @@ function Connections({ account, refresh }: { account: Account; refresh: () => vo
     {removed ? <p role="status" className="feedback success">{removed} disconnected.</p>
       : outcome.get("error") === "conflict" ? <p role="alert" className="feedback error">
         That sign-in is already in use or reserved for an administrator. No accounts were merged.
-      </p> : outcome.get("error") === "cancelled" ? <p role="status">Connection cancelled. Your sign-ins have not changed.</p>
+      </p> : outcome.get("error") === "cancelled" ? <p role="status">Cancelled. Your sign-ins have not changed.</p>
+      : outcome.get("error") === "mismatch" ? <p role="alert" className="feedback error">Verification failed. Choose the account you originally signed in with.</p>
       : linked && <p role="status" className="feedback success">Connected {providerNames[linked.provider]} as {linked.login}.</p>}
     {!changesAllowed && <div className="connection-check">
       <p role="status">For your security, sign in again as <strong>{current.login}</strong> before changing connections. Make the change within ten minutes.</p>

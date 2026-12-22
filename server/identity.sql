@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS oauth_states (
   expires_at timestamptz NOT NULL
 );
 CREATE INDEX IF NOT EXISTS oauth_states_expiry ON oauth_states(expires_at);
+ALTER TABLE oauth_states ADD COLUMN IF NOT EXISTS expected_identity text;
 
 CREATE TABLE IF NOT EXISTS cli_codes (
   token_sha256 text PRIMARY KEY,
@@ -72,6 +73,15 @@ CREATE TABLE IF NOT EXISTS identity_events (
   reason text NOT NULL,
   created_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
+
+-- A re-registered provider receives a UUID account. Preserve the original
+-- sign-in for admin checks even if it has since been disconnected.
+ALTER TABLE accounts ADD COLUMN IF NOT EXISTS anchor_id text;
+UPDATE accounts SET anchor_id=id WHERE anchor_id IS NULL AND id ~ '^(github|gitlab):[0-9]+$';
+UPDATE accounts a SET anchor_id=(
+  SELECT target FROM identity_events
+  WHERE actor=a.id AND action='sign-in' ORDER BY id LIMIT 1
+) WHERE anchor_id IS NULL;
 
 -- Keep explicit legacy credentials independent of user-owned grants during migration.
 CREATE OR REPLACE VIEW publisher_access AS
