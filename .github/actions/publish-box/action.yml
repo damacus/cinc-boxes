@@ -25,6 +25,12 @@ inputs:
   sha256:
     description: Expected SHA-256 of the original archive
     required: true
+  public-build:
+    description: Publish links to this repository, commit and Actions run
+    default: 'false'
+  attestation-url:
+    description: Optional public HTTPS evidence URL for public builds
+    required: false
   release:
     description: Publish the draft after verification
     default: 'false'
@@ -49,5 +55,7 @@ runs:
         ARCHITECTURE: ${{ inputs.architecture }}
         ARCHIVE: ${{ inputs.archive }}
         SHA256: ${{ inputs.sha256 }}
+        PUBLIC_BUILD: ${{ inputs.public-build }}
+        ATTESTATION_URL: ${{ inputs.attestation-url }}
         RELEASE: ${{ inputs.release }}
       run: node "$GITHUB_ACTION_PATH/scripts/publish.mjs"

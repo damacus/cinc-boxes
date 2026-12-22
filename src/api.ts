@@ -6,6 +6,12 @@ const artifactSchema = z.object({
   path: z.optional(z.string()),
   bytes: z.optional(z.number()),
   checksumOrigin: z.optional(z.string()),
+  declared: z.optional(z.object({
+    source:z.optional(z.string()), commit:z.optional(z.string()), run:z.optional(z.string()),
+    attestation:z.optional(z.string()), manifest:z.optional(z.string()), bundleSha256:z.optional(z.string()),
+    signerFingerprint:z.optional(z.string()),
+  })),
+  integrity:z.optional(z.object({ok:z.boolean(),checkedAt:z.string()})),
   sha256: z.optional(z.string()),
 });
 
@@ -20,6 +26,7 @@ export const publishedBoxSchema = z.object({
   name: z.string(),
   description: z.string(),
   lifecycle: z.optional(z.string()),
+  support:z.nullish(z.object({policy:z.string(),until:z.string(),minimum:z.boolean(),source:z.string(),reviewed:z.string()})),
   replacement: z.nullish(z.string()),
   example: z.optional(z.boolean()),
   versions: z.tuple([publishedReleaseSchema], publishedReleaseSchema),

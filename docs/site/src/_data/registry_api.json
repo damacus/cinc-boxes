@@ -4117,6 +4117,181 @@
           }
         }
       }
+    },
+    "/api/v1/catalogue/{namespace}/{box}": {
+      "get": {
+        "tags": [
+          "Catalogue"
+        ],
+        "operationId": "catalogue_v1",
+        "summary": "Find public releases for dependency updates",
+        "x-access": "Public",
+        "security": [],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "box",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "provider",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "architecture",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Matching releases with optional publisher declarations and registry integrity checks. Guest support may be unknown.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "schemaVersion": {
+                      "type": "integer",
+                      "enum": [
+                        1
+                      ]
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "lifecycle": {
+                      "type": "string"
+                    },
+                    "replacement": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "support": {
+                      "type": "object",
+                      "properties": {
+                        "policy": {
+                          "type": "string"
+                        },
+                        "source": {
+                          "type": "string"
+                        },
+                        "until": {
+                          "type": "string"
+                        },
+                        "reviewed": {
+                          "type": "string"
+                        },
+                        "minimum": {
+                          "type": "boolean"
+                        }
+                      },
+                      "nullable": true
+                    },
+                    "releases": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "version": {
+                            "type": "string"
+                          },
+                          "releaseTimestamp": {
+                            "type": "string",
+                            "format": "date-time"
+                          },
+                          "variants": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "provider": {
+                                  "type": "string"
+                                },
+                                "architecture": {
+                                  "type": "string"
+                                },
+                                "sha256": {
+                                  "type": "string"
+                                },
+                                "bytes": {
+                                  "type": "integer"
+                                },
+                                "declared": {
+                                  "type": "object",
+                                  "properties": {
+                                    "source": {
+                                      "type": "string"
+                                    },
+                                    "commit": {
+                                      "type": "string"
+                                    },
+                                    "run": {
+                                      "type": "string"
+                                    },
+                                    "attestation": {
+                                      "type": "string"
+                                    },
+                                    "manifest": {
+                                      "type": "string"
+                                    },
+                                    "bundleSha256": {
+                                      "type": "string"
+                                    },
+                                    "signerFingerprint": {
+                                      "type": "string"
+                                    }
+                                  }
+                                },
+                                "integrity": {
+                                  "type": "object",
+                                  "properties": {
+                                    "ok": {
+                                      "type": "boolean"
+                                    },
+                                    "checkedAt": {
+                                      "type": "string",
+                                      "format": "date-time"
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid or repeated filter"
+          },
+          "404": {
+            "description": "No public box"
+          }
+        }
+      }
     }
   },
   "components": {

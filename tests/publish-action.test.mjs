@@ -21,6 +21,7 @@ test("the action verifies bytes before connecting, resumes parts and only releas
     calls.push(url.pathname);
     assert.equal(options.redirect,"error");
     assert.equal(options.headers.Authorization,"Bearer fixture");
+    if (url.pathname.endsWith("uploads")) assert.equal(JSON.parse(options.body).attestation,undefined);
     if (options.method==="PUT") assert.equal(options.body.toString(),"ple");
     if(url.pathname.endsWith("uploads")) return Response.json({state:"open",id,partSize:3,parts:[{partNumber:1,bytes:3}]});
     if(url.pathname.endsWith("/complete")) return Response.json({state:"completed",sha256:env.SHA256});
@@ -35,5 +36,14 @@ test("the action verifies bytes before connecting, resumes parts and only releas
   assert.equal(await readFile(env.GITHUB_OUTPUT,"utf8"),"sha256="+env.SHA256+"\nversion=1.2.3\n");
   await publish({...env,RELEASE:"true"},send);
   assert.equal(calls.at(-1),"/api/publish/release");
+  const build={...env,PUBLIC_BUILD:"true",GITHUB_SERVER_URL:"https://github.com",GITHUB_REPOSITORY:"example/project",
+    GITHUB_SHA:"a".repeat(40),GITHUB_RUN_ID:"42",ATTESTATION_URL:"https://example.org/proof"};
+  await assert.rejects(publish({...build,ATTESTATION_URL:"https://example.org/?private"},send),/public HTTPS/);
+  await publish(build,async(_,options)=>{
+    const source="https://github.com/example/project";
+    assert.deepEqual(JSON.parse(options.body).attestation.publicBuild,{source,commit:source+"/commit/"+build.GITHUB_SHA,
+      run:source+"/actions/runs/42",attestation:build.ATTESTATION_URL});
+    return Response.json({state:"completed",sha256:env.SHA256});
+  });
   await assert.rejects(publish(env,async()=>new Response("",{status:403})),/HTTP 403/);
 });

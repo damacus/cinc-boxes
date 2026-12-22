@@ -67,6 +67,18 @@ test("namespace permissions, scheduling, history, subscriptions and public disco
   await db.query("UPDATE releases SET scheduled_at=now() WHERE box_name=$1",[name]);
   await Promise.all([a.maintenance(),b.maintenance()]);
   assert.equal((await api(workspace)).releases.length,0);
+  const endpoint=origin+"/api/v1/catalogue/"+name;
+  await db.query("UPDATE variants SET source_url='https://private.example',attestation=$2 WHERE box_name=$1",
+    [name,{publicBuild:{run:"https://example.org/build"},secret:"private"}]);
+  await db.query("INSERT INTO artifact_checks(sha256,checked_at,ok) VALUES ($1,now(),true)",[hash(ns)]);
+  const catalogue=await (await fetch(endpoint+"?provider=parallels&architecture=arm64")).json();
+  assert.doesNotMatch(JSON.stringify(catalogue),/private/);
+  assert.deepEqual(catalogue.releases.map(r=>r.version),["1.0.0"]);
+  const variant=catalogue.releases[0].variants[0];
+  assert.equal(variant.integrity.ok,true);
+  assert.equal(variant.declared.run,"https://example.org/build");
+  assert.deepEqual((await (await fetch(endpoint+"?provider=other")).json()).releases,[]);
+  assert.equal((await fetch(endpoint+"?provider=a&provider=b")).status,400);
   const feed=async format=>(await fetch(origin+"/feeds/releases."+format+"?box="+name)).text();
   assert.match(await feed("atom"),/A &amp; &lt;B&gt;/);
   assert.match(await feed("rss"),/<guid>.*version=1.0.0/);
@@ -84,6 +96,7 @@ test("namespace permissions, scheduling, history, subscriptions and public disco
   assert.equal((await trend()).recent,1);
   await db.query("UPDATE releases SET revoked_at=now() WHERE box_name=$1",[name]);
   assert.equal(await trend(),undefined);
+  assert.equal((await fetch(endpoint)).status,404);
   assert.doesNotMatch(await feed("rss"),/<item>/);
   assert.deepEqual((await db.query("SELECT event FROM registry_outbox WHERE name=$1",[name])).rows,[{event:"release.published"}]);
 });
