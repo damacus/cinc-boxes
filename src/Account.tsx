@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { ArrowLeft, ArrowUpRight, Boxes, ClipboardList, KeyRound, LogOut, ShieldCheck, Upload, Users } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, Boxes, ClipboardList, KeyRound, Link2, LogOut, ShieldCheck, Upload, Users } from "lucide-react";
 import { z } from "zod/mini";
 import { accessSchema, auditSchema, releasesSchema, request, useResource } from "./account-api.ts";
 import type { Account } from "./account-api.ts";
@@ -76,6 +76,7 @@ function Confirm({ label, title, children, onConfirm, reason = false, danger = f
 
 const sections = [
   { key: "namespaces", label: "My namespaces", Icon: Boxes },
+  { key: "connections", label: "Connected accounts", Icon: Link2 },
   { key: "uploads", label: "Uploads", Icon: Upload },
   { key: "tokens", label: "CLI tokens", Icon: KeyRound },
 ];
@@ -90,6 +91,7 @@ export default function Workspace({ account, refresh, admin }: {
   account: Account; refresh: () => void; admin: boolean;
 }) {
   const { user } = account;
+  const current = account.identities?.find(identity => identity.current);
   const action = useAction();
   const menu = admin ? administration : sections;
   const selected = new URLSearchParams(location.search).get("view");
@@ -99,13 +101,14 @@ export default function Workspace({ account, refresh, admin }: {
     {!user ? <div className="login-panel">
       <h1>Sign in to Cinc Boxes</h1>
       <p>Manage your CLI tokens, view uploads and publish to your namespaces.</p>
+      <p>Already have an account? Use your usual sign-in first. You can add another provider under <strong>Connected accounts</strong>.</p>
       {account.providers.length ? account.providers.map(provider =>
         <a className="primary" key={provider} href={`/auth/${provider}`}>Continue with {provider === "github" ? "GitHub" : "GitLab"} <ArrowUpRight size={18} /></a>)
         : <p role="status">Sign-in is unavailable on this registry. Maintainers can still <a href="/publish">publish with a token</a>.</p>}
     </div> : <>
       <div className="workspace-heading">
         <div><h1>{admin ? "Administration" : "My account"}</h1>
-          <p className="muted">{user.login} · {user.id}</p>
+          <p className="muted">{current ? `${providerNames[current.provider]} · ${current.login}` : user.login} · Registry account ID {user.id}</p>
         </div>
         <div className="inline-controls">
           {user.admin && <a className="secondary" href={admin ? "/account" : "/admin"}><ShieldCheck size={18} />{admin ? "My account" : "Administration"}</a>}
@@ -125,11 +128,82 @@ export default function Workspace({ account, refresh, admin }: {
             <h2 id="workspace-title">{view.label}</h2>
             {admin ? <Admin view={view.key} /> : view.key === "tokens"
               ? <><IssueToken username={user.id} refresh={refresh} /><TokenList tokens={account.tokens} refresh={refresh} /></>
+              : view.key === "connections" ? <Connections account={account} refresh={refresh} />
               : view.key === "uploads" ? <Uploads account={account} refresh={refresh} /> : <Namespaces account={account} />}
           </section>
         </div>}
     </>}
   </section>;
+}
+
+const providerNames = { github: "GitHub", gitlab: "GitLab" };
+const authorisationOrigins = { github: "https://github.com", gitlab: "https://gitlab.com" };
+
+function Connections({ account, refresh }: { account: Account; refresh: () => void }) {
+  const [outcome] = useState(() => new URLSearchParams(location.search));
+  const [removed, setRemoved] = useState("");
+  const { identities, providers, recentProof } = account;
+  const current = identities?.find(identity => identity.current);
+  const linked = identities?.find(identity => identity.provider === outcome.get("linked"));
+  const expired = outcome.get("error") === "expired";
+  useEffect(() => {
+    if (outcome.has("linked") || outcome.has("error")) history.replaceState(null, "", "?view=connections");
+  }, [outcome]);
+  if (!identities || !current) return <LoadState error="Could not verify your current sign-in." refresh={refresh} />;
+  const changesAllowed = recentProof && !expired;
+  async function changeConnection(action: "link" | "unlink", provider: string) {
+    try {
+      return await request("/api/account/" + action, { provider });
+    } catch (failure) {
+      // The proof window or the session may have expired since the page loaded.
+      refresh();
+      throw failure;
+    }
+  }
+  return <>
+    <p>Connect GitHub and GitLab to sign in to the same Cinc Boxes account. Both sign-ins share your namespaces, permissions and CLI tokens. Matching email addresses never connect accounts automatically.</p>
+    {removed ? <p role="status" className="feedback success">{removed} disconnected.</p>
+      : outcome.get("error") === "conflict" ? <p role="alert" className="feedback error">
+        That sign-in is already in use or reserved for an administrator. No accounts were merged.
+      </p> : outcome.get("error") === "cancelled" ? <p role="status">Cancelled. Your sign-ins have not changed.</p>
+      : outcome.get("error") === "mismatch" ? <p role="alert" className="feedback error">Verification failed. Choose the account you originally signed in with.</p>
+      : linked && <p role="status" className="feedback success">Connected {providerNames[linked.provider]} as {linked.login}.</p>}
+    {!changesAllowed && <div className="connection-check">
+      <p role="status">For your security, sign in again as <strong>{current.login}</strong> before changing connections. Make the change within ten minutes.</p>
+      {providers.includes(current.provider)
+        ? <a className="secondary" href={`/auth/${current.provider}?continue=connections`}>Verify with {providerNames[current.provider]} <ArrowUpRight size={16} /></a>
+        : <p>This provider is unavailable. Contact your registry administrator.</p>}
+    </div>}
+    {Array.from(new Set([current.provider, ...identities.map(identity => identity.provider), ...providers])).map(provider => {
+      const identity = identities.find(item => item.provider === provider);
+      const name = providerNames[provider];
+      return <div className="work-row connection" key={provider}>
+        <div>
+          <strong>{name}</strong>
+          {identity?.current && <span className="connection-current">Current sign-in</span>}
+          <small>{identity ? `${identity.login} · ${identity.id}` : "Not connected"}</small>
+          {identity?.current && <small>{identities.length === 1
+            ? "Keep at least one sign-in connected."
+            : "Sign in with another connected provider to manage this sign-in."}</small>}
+          {identity && !identity.current && !identity.canUnlink && <small>This sign-in must stay connected.</small>}
+        </div>
+        {changesAllowed && (!identity ? <Confirm label={`Connect ${name}`} title={`Connect ${name} to this account?`} onConfirm={async () => {
+          const result = await changeConnection("link", provider);
+          const url = new URL(z.object({ url: z.string() }).parse(result).url);
+          if (url.origin !== authorisationOrigins[provider]) throw new Error("Unexpected sign-in address. Please try again.");
+          location.assign(url.href);
+        }}>
+          Check that you’re signed in to the right {name} account. After you authorise it, that account will have access to the same Cinc Boxes permissions as {current.login}.
+        </Confirm> : !identity.current && identity.canUnlink && <Confirm label="Disconnect" title={`Disconnect ${name} account ${identity.login}?`} danger onConfirm={async () => {
+          await changeConnection("unlink", provider);
+          setRemoved(name);
+          refresh();
+        }}>
+          This signs out {name} sessions and cancels unused sign-in codes. Your CLI tokens remain active. You can still sign in with {providerNames[current.provider]} as {current.login}.
+        </Confirm>)}
+      </div>;
+    })}
+  </>;
 }
 
 function publishLink(item: { box: string; version: string }) {
@@ -197,7 +271,7 @@ function IssueToken({ username, refresh }: { username: string; refresh: () => vo
       </div>
       <p>In the same shell, use <code>VAGRANT_CLOUD_TOKEN</code> or <code>vagrant cloud auth login --token</code>. Logging out locally leaves your token active here.</p>
       <details><summary>Interactive Vagrant sign-in</summary>
-        <p>Enter <strong>{username}</strong> as your username. Paste the single-use code at the password prompt within five minutes.</p>
+        <p>Enter your registry account ID <strong>{username}</strong> as your username. Paste the single-use code at the password prompt within five minutes.</p>
         <button type="button" className="secondary" disabled={action.busy || !!secret} onClick={() => action.run(async () => {
           const { code } = z.object({ code: z.string() }).parse(await request("/api/account/code", {}));
           setSecret({ value: code, label: "Single-use code" });
@@ -228,14 +302,14 @@ function TokenList({ tokens, refresh, people }: { tokens: Account["tokens"]; ref
     {!visible.length && <p>{query ? "No matching tokens." : "No tokens yet."}</p>}
     {visible.map(token => <div className="work-row" key={token.id}>
       <div><strong>{token.name}</strong> · {token.scope}
-        {people && <small>{people.get(token.userId)} · {token.userId}</small>}
+        {people && <small>{people.get(token.userId)} · Registry account ID {token.userId}</small>}
         <small>Created {date(token.createdAt)} · {token.lastUsedAt ? "Last used " + date(token.lastUsedAt) : "Never used"}</small>
       </div>
       {token.revokedAt ? <small>Revoked {date(token.revokedAt)}</small> :
         <Confirm label="Revoke" title={`Revoke token “${token.name}”?`} danger onConfirm={async () => {
           await request(people ? "/api/admin/tokens/revoke" : "/api/account/tokens/revoke", { id: token.id });
           refresh();
-        }}>Any client using this token for {token.userId} will lose access immediately. This cannot be undone.</Confirm>}
+        }}>Any client using this token for registry account ID {token.userId} will lose access immediately. This cannot be undone.</Confirm>}
     </div>)}
   </>;
 }
@@ -245,7 +319,9 @@ function Admin({ view }: { view: string }) {
   if (view === "releases") return <Releases />;
   if (view === "audit") return <Audit />;
   if (!access.data) return <LoadState {...access} />;
-  const people = new Map(access.data.users.map(user => [user.id, user.login]));
+  const people = new Map(access.data.users.map(user => [
+    user.id, user.identities.map(identity => `${identity.login} (${identity.id})`).join(" · ") || "No connected sign-ins",
+  ]));
   return view === "tokens" ? <TokenList people={people} tokens={access.data.tokens} refresh={access.refresh} />
     : <Access data={access.data} people={people} refresh={access.refresh} />;
 }
@@ -257,22 +333,23 @@ function Access({ data, people, refresh }: { data: z.infer<typeof accessSchema>;
   const name = namespace.trim();
   async function change(id: string, ns: string, grant: boolean) {
     await request("/api/admin/grants", { userId: id, namespace: ns, grant });
-    setMessage(`${grant ? "Granted" : "Revoked"} ${ns}/* access for ${id}.`);
+    setMessage(`${grant ? "Granted" : "Revoked"} ${ns}/* access for registry account ID ${id}.`);
     setUser("");
     refresh();
   }
   return <>
-    <p>Grant publishing rights to an account that has signed in to Cinc Boxes.</p>
+    <p>Check the connected sign-ins before granting access. The registry account ID stays the same even if the original sign-in is disconnected.</p>
     <div className="form-section inline-controls">
       <label>Account<select value={userId} onChange={event => setUser(event.target.value)}>
         <option value="">Choose an account</option>
-        {data.users.map(user => <option key={user.id} value={user.id}>{user.login} · {user.id}</option>)}
+        {data.users.map(user => <option key={user.id} value={user.id} disabled={!user.identities.length}>{people.get(user.id)} · Registry account ID {user.id}</option>)}
       </select></label>
       <label>Namespace<input value={namespace} onChange={event => setNamespace(event.target.value)} maxLength={80} /></label>
       {!userId || !name ? <button className="secondary" disabled>Grant access</button>
         : data.grants.some(grant => grant.userId === userId && grant.namespace === name) ? <p>Already granted</p>
         : <Confirm label="Grant access" title={`Grant access to ${name}/*?`} onConfirm={() => change(userId, name, true)}>
-          {people.get(userId)} ({userId}) will be able to publish releases under {name}/*.
+          Grant publication under <strong>{name}/*</strong> to registry account ID <strong>{userId}</strong>?
+          <br />Connected sign-ins include <strong>{people.get(userId)}</strong>.
         </Confirm>}
     </div>
     {message && <p role="status">{message}</p>}
@@ -291,8 +368,8 @@ function Access({ data, people, refresh }: { data: z.infer<typeof accessSchema>;
     <h3>Current publishers</h3>
     {!data.grants.length && <p>No publisher access granted.</p>}
     {data.grants.map(({ userId: id, namespace: ns, grantedAt }) => <div className="work-row" key={id + "/" + ns}>
-      <div><strong>{people.get(id)}</strong> · {ns}/*<small>{id} · Granted {date(grantedAt)}</small></div>
-      <Confirm label="Revoke" title={`Revoke access to ${ns}/* for ${id}?`} danger onConfirm={() => change(id, ns, false)}>
+      <div><strong>{people.get(id)}</strong> · {ns}/*<small>Registry account ID {id} · Granted {date(grantedAt)}</small></div>
+      <Confirm label="Revoke" title={`Revoke access to ${ns}/* for registry account ID ${id}?`} danger onConfirm={() => change(id, ns, false)}>
         {people.get(id)} will lose publishing access to this namespace, including through CLI tokens.
       </Confirm>
     </div>)}
@@ -379,7 +456,7 @@ function Audit() {
         </>}
       </div>
       {data.events.map((event, index) => <div className="work-row" key={index}>
-        <div><strong>{event.action}</strong> · {event.target}<small>{event.actor}</small>
+        <div><strong>{event.action}</strong> · {event.target}<small>Registry account ID {event.actor}</small>
           {event.reason && <p>{event.reason}</p>}
         </div>
         <small>{new Date(event.createdAt).toUTCString()}</small>
