@@ -79,7 +79,19 @@ test("administrators control expiring CI grants, notices and reversible box life
     assert.equal((await db.catalogue({query:name})).boxes[0].replacement,expected);
     assert.equal((await status()).notices.find(row => row.name === name).replacement,expected);
   }
+  assert.equal((await fetch(local+"/api/admin/lifecycle")).status,401);
+  await db.query("UPDATE releases SET revoked_at=now() WHERE box_name IN ($1,$2)",[name,replacement]);
+  const editor = await (await call("lifecycle")).json();
+  assert.equal(editor.notices.find(row=>row.name===name).replacement,replacement);
+  assert.equal((await lifecycle("active")).status,200);
+  assert.equal((await lifecycle("retired",replacement)).status,400);
+  assert.equal((await lifecycle("retired")).status,200);
+  await db.query("UPDATE releases SET revoked_at=NULL WHERE box_name IN ($1,$2)",[name,replacement]);
+  assert.equal((await lifecycle("deprecated",replacement)).status,200);
+  await db.query("UPDATE releases SET revoked_at=now() WHERE box_name=$1",[replacement]);
   assert.equal((await lifecycle("retired",replacement)).status,200);
+  await db.query("UPDATE releases SET revoked_at=NULL WHERE box_name=$1",[replacement]);
+  assert.equal((await status()).notices.find(row=>row.name===name).replacement,replacement);
   assert.equal(await db.getBox(name), undefined);
   assert.equal((await status()).notices.find(row => row.name === name).lifecycle,"retired");
   assert.equal((await lifecycle("active")).status,200);

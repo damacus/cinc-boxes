@@ -110,7 +110,9 @@ export function egressLimit(db: DatabaseClient, bytesPerSecond: number) {
   return async function* limit(source: AsyncIterable<unknown> | Iterable<unknown>, { signal }: { signal?: AbortSignal } = {}) {
     const size = Math.min(512 * 1024, bytesPerSecond);
     for await (const part of batches(source, size)) {
-      while (true) {
+      let offset = 0;
+      let amount = part.length;
+      while (offset < part.length) {
         signal?.throwIfAborted();
         const result = await db.query(`
           INSERT INTO download_budget AS b (singleton, window_start, used)
@@ -118,13 +120,25 @@ export function egressLimit(db: DatabaseClient, bytesPerSecond: number) {
           ON CONFLICT (singleton) DO UPDATE SET
             used=CASE WHEN b.window_start < excluded.window_start THEN excluded.used ELSE b.used + excluded.used END,
             window_start=greatest(b.window_start, excluded.window_start)
-          WHERE b.window_start < excluded.window_start OR b.used + excluded.used <= $2`, [part.length, bytesPerSecond]);
-        if (result.rowCount) break;
-        const { rows } = await db.query(`SELECT ceil(1000 * extract(epoch FROM window_start + interval '1 second' - clock_timestamp())) AS wait
-          FROM download_budget WHERE singleton`);
+          WHERE b.window_start < excluded.window_start OR b.used + excluded.used <= $2`, [amount, bytesPerSecond]);
+        if (result.rowCount) {
+          yield part.subarray(offset, offset + amount);
+          offset += amount;
+          amount = part.length - offset;
+          continue;
+        }
+        // Ask for the available tail of this window. The next atomic
+        // reservation rechecks capacity in case another replica won it.
+        const { rows } = await db.query(`SELECT $1::bigint - used AS remaining, ceil(1000 * extract(epoch FROM window_start + interval '1 second' - clock_timestamp())) AS wait
+          FROM download_budget WHERE singleton`, [bytesPerSecond]);
+        const remaining = Number(rows[0]?.remaining);
+        if (remaining > 0) {
+          amount = Math.min(remaining, part.length - offset);
+          continue;
+        }
+        amount = part.length - offset;
         await delay(Math.max(1, Number(rows[0]?.wait)), undefined, { signal });
       }
-      yield part;
     }
   };
 }

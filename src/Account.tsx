@@ -581,7 +581,7 @@ function Services() {
 }
 
 function Lifecycle() {
-  const notices = useResource("/api/status", statusSchema);
+  const notices = useResource("/api/admin/lifecycle", statusSchema);
   const [name, setName] = useState("");
   const [lifecycle, setLifecycle] = useState("deprecated");
   const [replacement, setReplacement] = useState("");

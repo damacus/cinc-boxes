@@ -4,11 +4,11 @@ import { problem } from "./archives.mts";
 
 const visible = `EXISTS (SELECT FROM releases WHERE box_name=b.name AND status='published' AND revoked_at IS NULL)`;
 
-export async function registryStatus(db: DatabaseClient, includeNotices: boolean) {
+export async function registryStatus(db: DatabaseClient, includeNotices: boolean, admin = false) {
   const { rows: [status] } = await db.query(`SELECT now() AS "checkedAt",
     COALESCE((SELECT message FROM registry_notice),'') AS message,
-    CASE WHEN $1 THEN COALESCE((SELECT jsonb_agg(jsonb_build_object('name',name,'lifecycle',lifecycle,'replacement',public_replacement(replacement))
-      ORDER BY name) FROM boxes b WHERE lifecycle <> 'active' AND ${visible}), '[]') ELSE '[]'::jsonb END AS notices`, [includeNotices]);
+    CASE WHEN $1 THEN COALESCE((SELECT jsonb_agg(jsonb_build_object('name',name,'lifecycle',lifecycle,'replacement',CASE WHEN $2 THEN replacement ELSE public_replacement(replacement) END)
+      ORDER BY name) FROM boxes b WHERE lifecycle <> 'active' AND ($2 OR ${visible})), '[]') ELSE '[]'::jsonb END AS notices`, [includeNotices,admin]);
   return status;
 }
 
@@ -57,13 +57,14 @@ export async function manageRegistry(db: DatabaseClient, actor: string, path: st
     }
     // Serialize changes to the replacement graph so two administrators cannot create a cycle.
     await db.query("SELECT pg_advisory_xact_lock(7742121)");
-    if (replacement && !(await db.query(`SELECT FROM boxes b WHERE name=$1 AND lifecycle='active' AND ${visible}`,
-      [replacement])).rowCount) problem(400, "Choose an active published replacement.");
+    if (replacement && !(await db.query(`SELECT FROM boxes b WHERE name=$1 AND lifecycle='active' AND
+        (${visible} OR EXISTS(SELECT FROM boxes source WHERE source.name=$2 AND source.replacement=$1))`,
+      [replacement,name])).rowCount) problem(400, "Choose an active published replacement.");
     if (lifecycle !== "active" && (await db.query("SELECT FROM boxes WHERE replacement=$1", [name])).rowCount) {
       problem(409, "Update boxes recommending this replacement first.");
     }
     const changed = await db.query(`UPDATE boxes b SET lifecycle=$2,replacement=NULLIF($3,'')
-      WHERE name=$1 AND (${visible} OR lifecycle <> 'active')
+      WHERE name=$1 AND EXISTS (SELECT FROM releases WHERE box_name=b.name AND status='published')
       AND (lifecycle,replacement) IS DISTINCT FROM ($2,NULLIF($3,''))`, [name,lifecycle,replacement]);
     if (!changed.rowCount) problem(409, "Box unavailable or unchanged. Refresh and try again.");
     await audit(db, actor, "box." + lifecycle, name, replacement);

@@ -29,3 +29,25 @@ test("metrics require a dedicated token and expose telemetry loss without creden
   assert.match(text,/cinc_boxes_publishing_errors_total 1\n/);
   assert(!text.includes(token));
 });
+
+test("a non-aligned bandwidth ceiling uses the remainder without overcharging",async()=>{
+  const cap=1000000;
+  let used=0;
+  const charges=[];
+  const db={query:async(sql,[amount])=>{
+    if(!sql.includes("INSERT INTO download_budget")) {
+      const remaining=cap-used;
+      if(!remaining) used=0;
+      return {rows:[{remaining,wait:1}]};
+    }
+    if(used+amount>cap) return {rowCount:0};
+    charges.push(amount);
+    used+=amount;
+    return {rowCount:1};
+  }};
+  const input=Buffer.alloc(2*524288,3);
+  const output=[];
+  for await(const chunk of egressLimit(db,cap)([input])) output.push(chunk);
+  assert.deepEqual(charges,[524288,475712,48576]);
+  assert.deepEqual(Buffer.concat(output),input);
+});

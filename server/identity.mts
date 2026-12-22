@@ -444,6 +444,7 @@ export async function identityRoute(request: IncomingMessage, response: ServerRe
     if (path === "/api/status") return send(await registryStatus(db, url.searchParams.get("summary") !== "1"));
     if (path === "/api/account") return send(await account(db, request, env));
     await requireAdmin(db, request, env);
+    if (path === "/api/admin/lifecycle") return send(await registryStatus(db, true, true));
     if (path === "/api/admin/services") return send(await services(db));
     if (path === "/api/admin/access") return send({
       users: (await db.query(`SELECT a.id, a.login,
