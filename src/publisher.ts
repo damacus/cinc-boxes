@@ -3,7 +3,7 @@ import { decodeResponse, uploadSessionSchema } from "./api.ts";
 export type UploadProgress = (label: string, bytes: number | null) => void;
 
 export async function publishRequest(token: string, method = "GET", path = "boxes", params?: Record<string, string>, payload?: Record<string, unknown> | Blob): Promise<unknown> {
-  const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
+  const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
   const query = new URLSearchParams(params);
   let body: BodyInit | undefined;
   if (payload instanceof Blob) {

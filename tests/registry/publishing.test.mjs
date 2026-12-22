@@ -21,10 +21,10 @@ const database = process.env.BOX_TEST_DATABASE_URL;
 if (!database) throw new Error("Set BOX_TEST_DATABASE_URL for publishing integration tests.");
 const digest = value => createHash("sha256").update(value).digest("hex");
 
-test("a resumed upload publishes immutable bytes and Vagrant still sees them during database failure", async t => {
+test("a resumed upload publishes immutable bytes and protects them during database failure", async t => {
   const working = mkdtempSync(join(tmpdir(), "cinc-box-test-"));
   const token = randomUUID();
-  const env = { ...process.env, DATABASE_URL: database, BOX_S3_PREFIX: `http-test-${randomUUID()}`,
+  const env = { ...process.env, BOX_REQUIRE_AUTH: "false", DATABASE_URL: database, BOX_S3_PREFIX: `http-test-${randomUUID()}`,
     BOX_NAMESPACE_MAINTAINERS: JSON.stringify({ smoke: digest(token) }) };
   t.after(() => rmSync(working, { recursive: true, force: true }));
   writeFileSync(join(working, "metadata.json"), '{"provider":"parallels","architecture":"arm64"}');
@@ -184,10 +184,12 @@ test("a resumed upload publishes immutable bytes and Vagrant still sees them dur
   await objectStore.writeJson(key, stored);
 
   const unavailable = await start({ DATABASE_URL: "postgres://127.0.0.1:1/unavailable" });
-  const metadata = await (await expect(await fetch(unavailable + metadataPath), 200)).json();
+  await expect(await fetch(unavailable + metadataPath), 503);
+  const metadata = await (await expect(await fetch(first + metadataPath), 200)).json();
   assert.deepEqual(metadata.versions.map(version => version.version), ["1.0.1", "1.0.0"]);
   assert.equal(metadata.versions[0].providers[0].checksum, checksum);
   const file = metadata.versions[0].providers[0].url;
+  await expect(await fetch(unavailable + new URL(file).pathname, { method: "HEAD" }), 503);
   const result = await expect(await fetch(file, { headers: { Range: "bytes=0-63" } }), 206);
   assert.deepEqual(Buffer.from(await result.arrayBuffer()), archive.subarray(0, 64));
   assert.equal(digest(Buffer.from(await (await fetch(file)).arrayBuffer())), checksum);
@@ -216,7 +218,7 @@ async function stockFixture(t, options) {
   }
 
   const downloadOrigin = "https://boxes.example.test";
-  const env = { ...process.env, DATABASE_URL: database, BOX_S3_PREFIX: `stock-test-${randomUUID()}`,
+  const env = { ...process.env, BOX_REQUIRE_AUTH: "false", DATABASE_URL: database, BOX_S3_PREFIX: `stock-test-${randomUUID()}`,
     BOX_NAMESPACE_MAINTAINERS: JSON.stringify({ [namespace]: digest(token) }),
     BOX_PUBLIC_ORIGIN: downloadOrigin, BOX_UPLOAD_ORIGIN: "http://localhost" };
   const verifier = join(working, "verify-archive");
@@ -355,7 +357,7 @@ test("stock publishing can append an architecture, retry an upload and preserve 
   assert.deepEqual(release.providers.map(provider => [provider.architecture, provider.default_architecture, provider.checksum]),
     [["amd64", true, digest(amd)], ["arm64", false, digest(arm)]]);
   for (const provider of release.providers) {
-    assert.equal(provider.url, `${downloadOrigin}/artifacts/${provider.checksum}.box`);
+    assert.equal(provider.url, `${downloadOrigin}/artifacts/${name}/${release.version}/${provider.name}/${provider.architecture}/${provider.checksum}.box`);
     const downloaded = await api(new URL(provider.url).pathname, 200, "GET", undefined, false);
     assert.equal(digest(Buffer.from(await downloaded.arrayBuffer())), provider.checksum);
   }
@@ -404,6 +406,12 @@ test("stock publishing can append an architecture, retry an upload and preserve 
   await registry.maintenance();
   const recovered = await (await api(publicMetadata, 200, "GET", undefined, false)).json();
   assert.equal(recovered.versions.find(item => item.version === "1.0.0").description, "Recovered metadata edit");
+  await db.query("UPDATE releases SET revoked_at=now() WHERE box_name=$1 AND version='1.0.0'", [name]);
+  await api(version, 409, "PUT", { version: { description: "Disallowed" } });
+  const moderated = await (await api(box, 200)).json();
+  assert.ok(!moderated.versions.some(entry => entry.version === "1.0.0"));
+  const listed = await (await api("/api/publish/boxes", 200)).json();
+  assert.equal(listed.find(entry => entry.name === name).versions.find(entry => entry.version === "1.0.0").revoked, true);
 });
 
 test("stock archive uploads have separate total and idle deadlines", async t => {

@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from "react";
 import { ArrowLeft, ArrowUpDown, Box, Check, ChevronDown, Copy, Cpu, Download, Layers3, Search, X } from "lucide-react";
 import { architectures, boxPath, catalogueRows, examples, formatDate, kitchenSupport, providers } from "./catalog.ts";
+import { accountSchema, useResource } from "./account-api.ts";
+import Workspace, { LoadState } from "./Account.tsx";
 import { Publish } from "./Publish.tsx";
 import type { Dispatch, MouseEvent, ReactNode, SetStateAction } from "react";
 import type { LucideIcon } from "lucide-react";
@@ -56,6 +58,17 @@ function useCatalogueResource<T>(url: string | null, schema: z.ZodMiniType<T>, d
 export function App() {
   const path = window.location.pathname;
   const demo = import.meta.env.DEV && new URLSearchParams(window.location.search).has("demo");
+  const workspace = path === "/admin" || path === "/account";
+  useEffect(() => {
+    if (!workspace && path !== "/publish") return;
+    // Never show a cached secret or stale permissions when returning from another page.
+    function revalidate(event: PageTransitionEvent) {
+      if (event.persisted) window.location.reload();
+    }
+    window.addEventListener("pageshow", revalidate);
+    return () => window.removeEventListener("pageshow", revalidate);
+  }, [workspace, path]);
+  const account = useResource(workspace || path === "/publish" ? "/api/account" : null, accountSchema);
   const home = demo ? "/?demo" : "/";
   const detail = /^\/boxes\/([^/]+\/[^/]+)$/.exec(path)?.[1];
   return <>
@@ -66,10 +79,12 @@ export function App() {
       <nav aria-label="Main navigation">
         <a href={import.meta.env.VITE_BOX_DOCS_URL || publishedDocs}>Docs</a>
         <a href="/publish" aria-current={path === "/publish" ? "page" : undefined}>Publish</a>
+        <a href="/account" aria-current={workspace ? "page" : undefined}>Account</a>
       </nav>
     </header>
     <main id="main">
-      {path === "/publish" ? <Publish />
+      {workspace ? account.data ? <Workspace account={account.data} refresh={account.refresh} admin={path === "/admin"} /> : <LoadState {...account} />
+        : path === "/publish" ? account.data || account.error ? <Publish session={!!account.data?.namespaces.length} /> : <LoadState {...account} />
         : path === "/" ? <Catalogue demo={demo} />
         : detail ? <BoxPage path={detail} demo={demo} home={home} />
         : <BoxNotFound home={home} />}
@@ -265,6 +280,8 @@ function toggleItem<T>(values: T[], item: T) {
 }
 
 function Details({ box, home }: { box: PublishedBox; home: string }) {
+  const account = useResource(box.example ? null : "/api/account", accountSchema);
+  const signIn = account.data?.protected && !account.data.user;
   const [selected, setSelected] = useState(box.versions[0].version);
   const release = box.versions.find(version => version.version === selected) ?? box.versions[0];
   const [selectedArtifact, setSelectedArtifact] = useState("");
@@ -286,7 +303,7 @@ function Details({ box, home }: { box: PublishedBox; home: string }) {
             const key = `${item.provider}/${item.architecture}`;
             return <article className="artifact" key={key}>
               <button className="text-button" aria-pressed={artifact === item} onClick={() => setSelectedArtifact(key)}>{providers[item.provider]} · {item.architecture}</button>
-              {item.path && <a href={item.path} download aria-label={`Download ${providers[item.provider]} ${item.architecture}`}><Download size={18} /> Download</a>}
+              {item.path && (signIn ? <a href="/account">Sign in to download</a> : <a href={item.path} download aria-label={`Download ${providers[item.provider]} ${item.architecture}`}><Download size={18} /> Download</a>)}
               <p>{kitchenSupport(item.provider)}</p>
               {item.sha256 && <details><summary>SHA-256</summary><code>{item.sha256}</code></details>}
             </article>;
@@ -296,6 +313,11 @@ function Details({ box, home }: { box: PublishedBox; home: string }) {
       {!box.example && artifact && <aside className="usage">
         <h2>Use this box</h2>
         <p className="muted">{providers[artifact.provider]} · {artifact.architecture}</p>
+        {account.data?.protected && <>
+          <p>Point Vagrant at this registry before signing in.</p>
+          <CodeBlock text={`export VAGRANT_SERVER_URL=${window.location.origin}`} />
+          <p>Then <a href="/account?view=tokens">get a CLI token</a> and configure Vagrant authentication in the same shell.</p>
+        </>}
         <h3>Vagrant</h3>
         <CodeBlock text={`vagrant box add ${metadataUrl} --box-version ${release.version} --provider ${artifact.provider} --architecture ${artifact.architecture}`} />
         <h3>Test Kitchen</h3>

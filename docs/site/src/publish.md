@@ -6,10 +6,11 @@ section: publish
 ---
 
 A namespace identifies a publisher, such as `local` in
-`local/ubuntu-24.04`. Use a maintainer token for the namespace that owns your
-box. On a self-hosted registry, the operator provisions namespace grants.
+`local/ubuntu-24.04`. Sign in under **Account** and ask a registry administrator to grant
+your provider ID access to the namespace. Your account lists grants, drafts
+and recent uploads. If an upload stops, select the same file to resume.
 
-1. Open **Publish** and enter the maintainer token.
+1. Open **Publish** while signed in, or enter a maintainer token.
 2. Create or select the box, then create a draft release with an exact version.
 3. Upload the original `.box` archive for each provider and architecture.
 4. Publish the release after the planned variants have passed verification.

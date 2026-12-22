@@ -7,6 +7,8 @@ import { z } from "zod/mini";
 import { pipeline } from "node:stream/promises";
 import { architectures, providers } from "../src/catalog.ts";
 import { publishedDocs } from "../src/docs.ts";
+import { authorisedRead, checkArchive, egressLimit, moderate, scopePaths } from "./delivery.mts";
+import { identityRoute } from "./identity.mts";
 import { openDatabase, registryBoxSchema } from "./database.mts";
 import type { Database, RegistryArtifact, RegistryBox } from "./database.mts";
 import { createObjectStore } from "./object-store.mts";
@@ -96,14 +98,14 @@ function catalogueQuery(params: URLSearchParams) {
   return { query, providers: selections, architecture, sort, page, limit };
 }
 
-async function artifactResponse(storage: ObjectStore, request: IncomingMessage, response: ServerResponse, checksum: string) {
+async function artifactResponse(storage: ObjectStore, request: IncomingMessage, response: ServerResponse, checksum: string, db: Database, limit: number) {
   const snapshot = await storage.readJson(publishedArtifactKey(checksum));
   if (!snapshot) problem(404, "Artifact not found.");
   const published = z.parse(artifactSnapshot, snapshot);
   const common = {
     "Content-Type": uploadContentType,
     "Content-Disposition": `attachment; filename="${checksum}.box"`,
-    "Cache-Control": "public, max-age=31536000, immutable",
+    "Cache-Control": "private, no-store",
     "Accept-Ranges": "bytes",
     ETag: `"${checksum}"`,
   };
@@ -130,11 +132,12 @@ async function artifactResponse(storage: ObjectStore, request: IncomingMessage, 
     ...common, ...(object.bytes === undefined ? {} : { "Content-Length": object.bytes }),
     ...(object.contentRange ? { "Content-Range": object.contentRange } : {}),
   });
-  await pipeline(object.body, response);
+  if (limit) await pipeline(object.body, egressLimit(db, limit), response);
+  else await pipeline(object.body, response);
 }
 
 async function staticResponse(client: string, request: IncomingMessage, response: ServerResponse, { pathname }: URL) {
-  const appRoute = pathname === "/" || pathname === "/publish" || pathname.startsWith("/boxes/");
+  const appRoute = pathname === "/" || pathname === "/publish" || /^\/(account|admin)(\/|$)/.test(pathname) || pathname.startsWith("/boxes/");
   const path = appRoute ? join(client, "index.html") : resolve(client, `.${pathname}`);
   if (!path.startsWith(`${client}/`)) problem(404, "File not found.");
   const file = await stat(path);
@@ -154,6 +157,10 @@ export function createRegistry(env = process.env, {
   const storage = createObjectStore(env);
   const client = resolve("dist/client");
   const publicOrigin = env.BOX_PUBLIC_ORIGIN ? new URL(env.BOX_PUBLIC_ORIGIN).origin : undefined;
+  const protectedDownloads = env.BOX_REQUIRE_AUTH !== "false";
+  const limit = Number(env.BOX_EGRESS_BYTES_PER_SECOND ?? 0);
+  if (!Number.isSafeInteger(limit) || limit < 0) throw new Error("BOX_EGRESS_BYTES_PER_SECOND must be a non-negative integer.");
+  const scopedArtifact = new RegExp(`^/artifacts/(${boxName})/([0-9.]+)/([a-zA-Z0-9._-]+)/([a-zA-Z0-9._-]+)/([a-f0-9]{64})\\.box$`);
   const uploadOrigin = env.BOX_UPLOAD_ORIGIN ? new URL(env.BOX_UPLOAD_ORIGIN).origin : publicOrigin;
   const tar = env.BOX_TAR || (process.platform === "darwin" ? "/usr/bin/tar" : "bsdtar");
   const metadata = new RegExp(`^/(?:api/v1/box|api/v2/vagrant)/(${boxName})$`);
@@ -177,11 +184,15 @@ export function createRegistry(env = process.env, {
     return dbPromise;
   }
 
-  const publisher = publishing({ database, storage, tar });
+  const publisher = publishing({ database, storage, tar, origin: publicOrigin });
   async function handle(request: IncomingMessage, response: ServerResponse, context: RequestContext) {
     const origin = publicOrigin || `http://${request.headers.host}`;
     const url = new URL(request.url ?? "", origin);
     const { pathname } = url;
+    if (pathname === "/api/admin/releases") {
+      return json(response, 200, await moderate(await database(), request, env, origin, url, readJson));
+    }
+    if (await identityRoute(request, response, url, database, env, origin, readJson)) return;
     if (pathname.startsWith("/api/publish/")) {
       if (request.method === "POST" && /^\/api\/publish\/uploads\/[^/]+\/complete$/.test(pathname)) {
         // Finalisation reads and verifies the full archive before returning JSON.
@@ -197,17 +208,48 @@ export function createRegistry(env = process.env, {
     }
     if (!["GET", "HEAD"].includes(request.method ?? "")) problem(405, "Method not allowed.");
     if (pathname === "/health") return json(response, 200, { ok: true });
-    if (pathname === "/api/catalogue") return json(response, 200, await (await database()).catalogue(catalogueQuery(url.searchParams)));
+    if (pathname === "/api/catalogue") {
+      const page = await (await database()).catalogue(catalogueQuery(url.searchParams));
+      page.boxes.forEach(scopePaths);
+      return json(response, 200, page);
+    }
 
     const nativeMetadata = metadata.exec(pathname) || explicitMetadata.exec(pathname);
     const box = nativeMetadata || directBox.exec(pathname);
     if (box) {
-      const snapshot = await storage.readJson(metadataKey(box[1]));
-      if (!snapshot) problem(404, "Box not found.");
-      return json(response, 200, nativeMetadata ? boxMetadata(z.parse(registryBoxSchema, snapshot), origin) : snapshot);
+      const published = await authorisedRead(database, request, !!nativeMetadata && protectedDownloads, async db => {
+        const stored = await storage.readJson(metadataKey(box[1]));
+        if (!stored) problem(404, "Box not found.");
+        const snapshot = registryBoxSchema.parse(stored);
+        const current = await db.getBox(box[1]);
+        if (!current || snapshot.name !== current.name) problem(404, "Box not found.");
+        // Use the last successful metadata write for descriptions and default architectures.
+        // A snapshot alone cannot authorise a revoked release or pending variant.
+        const visible = new Map(current.versions.map(item => [item.version, item.artifacts]));
+        snapshot.versions = snapshot.versions.filter(item => {
+          const allowed = visible.get(item.version);
+          if (!allowed) return false;
+          item.artifacts = item.artifacts.filter(variant => allowed.some(candidate =>
+            candidate.provider === variant.provider && candidate.architecture === variant.architecture
+            && candidate.sha256 === variant.sha256));
+          return item.artifacts.length > 0;
+        });
+        if (!snapshot.versions.length) problem(404, "Box not found.");
+        return scopePaths(snapshot);
+      });
+      return json(response, 200, nativeMetadata ? boxMetadata(published, origin) : published);
     }
-    const artifact = /^\/artifacts\/([a-f0-9]{64})\.box$/.exec(pathname);
-    if (artifact) return artifactResponse(storage, request, response, artifact[1]);
+    const scoped = scopedArtifact.exec(pathname);
+    const legacy = /^\/artifacts\/([a-f0-9]{64})\.box$/.exec(pathname);
+    if (scoped || legacy) {
+      const checksum = scoped?.[5] ?? legacy?.[1];
+      if (!checksum || (!scoped && protectedDownloads)) problem(404, "Refresh the box metadata.");
+      const db = await authorisedRead(database, request, protectedDownloads, async current => {
+        await checkArchive(current, checksum, scoped?.slice(1, 5));
+        return current;
+      });
+      return artifactResponse(storage, request, response, checksum, db, limit);
+    }
     if (pathname.startsWith("/api/")) problem(404, "API route not found.");
     if (pathname === "/docs" || pathname.startsWith("/docs/")) {
       const destination = new URL(publishedDocs);
@@ -258,6 +300,7 @@ export function createRegistry(env = process.env, {
         || (isRecord(error) && error.$metadata) || /^Connection terminated/.test(detail);
       const explicitStatus = isRecord(error) && typeof error.status === "number" ? error.status : undefined;
       const status = explicitStatus ?? (code === "ENOENT" ? 404 : unavailable ? 503 : 500);
+      if (status === 503) response.setHeader("Retry-After", "5");
       if (status >= 500) console.error(detail);
       const message = explicitStatus ? detail : status === 404 ? "Not found."
         : status === 503 ? "The registry is temporarily unavailable. Try again." : "Internal server error.";
