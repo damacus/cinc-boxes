@@ -536,3 +536,40 @@ test("stock archive uploads have separate total and idle deadlines", async t => 
   const idle = openUpload(await uploadLink("1.0.2"));
   await assert.rejects(idle.response, { code: "ECONNRESET" }, "an idle upload disconnects before the total deadline");
 });
+
+test("an explicit sync fills missing architectures without replacing published bytes",async t=>{
+  const {importVariant,publishRelease}=await import("../../scripts/import-boxes.mts");
+  const {origin,token,name,archive}=await stockFixture(t);
+  const dir=mkdtempSync(join(tmpdir(),"cinc-import-"));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const release={origin,token,name,version:"1.0.0"};
+  async function upload(architecture,appendVariant=false,size=512){
+    const file=join(dir,architecture+".box");
+    writeFileSync(file,archive(architecture,size));
+    const record={name,version:release.version,provider:"virtualbox",architecture,file,source_url:"https://example.org/fixture"};
+    return importVariant({origin,token,record,appendVariant});
+  }
+  await upload("arm64");
+  await publishRelease(release);
+  await assert.rejects(upload("amd64"),{status:409});
+  await upload("amd64",true);
+  await publishRelease(release);
+  const metadata=await (await fetch(origin+"/api/v2/vagrant/"+name)).json();
+  assert.deepEqual(metadata.versions[0].providers.map(p=>p.architecture).sort(),["amd64","arm64"]);
+  await assert.rejects(upload("arm64",true,2048),{status:409});
+});
+
+test("Bento validates local evidence and holds known provider conflicts",async t=>{
+  const {prepare,eligible}=await import("../../scripts/sync-bento.mts");
+  const {archive}=await stockFixture(t);
+  const dir=mkdtempSync(join(tmpdir(),"cinc-evidence-"));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const file="sample.box";
+  const bytes=archive("arm64",1024);
+  writeFileSync(join(dir,file),bytes);
+  const item={name:"bento/sample",version:"1.0.0",provider:"virtualbox",architecture:"arm64",file,source_url:"https://example.org/test"};
+  assert.deepEqual(eligible([{file:"fedora-43-202511.16.0-qemu-arm64.box"},item]),[item]);
+  assert.equal((await prepare(item,dir,digest(bytes))).verified.sha256,digest(bytes));
+  await assert.rejects(prepare(item,dir,"0".repeat(64)),/Checksum mismatch/);
+  await assert.rejects(prepare({...item,provider:"qemu"},dir),/provider/);
+});

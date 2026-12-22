@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { ArrowLeft, ArrowUpDown, Box, Check, ChevronDown, Copy, Cpu, Download, Layers3, Search, X } from "lucide-react";
 import { architectures, boxPath, catalogueRows, examples, formatDate, kitchenSupport, providers } from "./catalog.ts";
-import { accountSchema, useResource } from "./account-api.ts";
+import { accountSchema, statusSchema, useResource } from "./account-api.ts";
 import Workspace, { LoadState } from "./Account.tsx";
 import { Publish } from "./Publish.tsx";
 import type { Dispatch, MouseEvent, ReactNode, SetStateAction } from "react";
@@ -69,6 +69,9 @@ export function App() {
     return () => window.removeEventListener("pageshow", revalidate);
   }, [workspace, path]);
   const account = useResource(workspace || path === "/publish" ? "/api/account" : null, accountSchema);
+  const showNotices = path === "/status" || path.startsWith("/boxes/");
+  const status = useResource(demo ? null : showNotices ? "/api/status" : "/api/status?summary=1", statusSchema);
+  const retired = status.data?.notices.find(item => item.lifecycle === "retired" && path === "/boxes/" + boxPath(item.name));
   const home = demo ? "/?demo" : "/";
   const detail = /^\/boxes\/([^/]+\/[^/]+)$/.exec(path)?.[1];
   return <>
@@ -78,12 +81,31 @@ export function App() {
       <a className="site-title" href={home}>Cinc Boxes</a>
       <nav aria-label="Main navigation">
         <a href={import.meta.env.VITE_BOX_DOCS_URL || publishedDocs}>Docs</a>
+        <a href="/status" aria-current={path === "/status" ? "page" : undefined}>Status</a>
         <a href="/publish" aria-current={path === "/publish" ? "page" : undefined}>Publish</a>
         <a href="/account" aria-current={workspace ? "page" : undefined}>Account</a>
       </nav>
     </header>
     <main id="main">
-      {workspace ? account.data ? <Workspace account={account.data} refresh={account.refresh} admin={path === "/admin"} /> : <LoadState {...account} />
+      {status.data?.message && <p className="notice" role="status"><strong>Maintenance</strong> · {status.data.message}</p>}
+      {path === "/status" ? <section className="workspace interior">
+        <a className="back" href={home}>Back to catalogue</a>
+        <h1>Registry status</h1>
+        {status.data ? <>
+          <p>Registry database reachable · Checked {new Date(status.data.checkedAt).toLocaleString()}</p>
+          <button className="text-button" onClick={status.refresh}>Check again</button>
+          <h3>Box notices</h3>
+          {!status.data.notices.length && <p>No deprecated or retired boxes.</p>}
+          {status.data.notices.map(item => <div className="work-row" key={item.name}>
+            <strong>{item.name}</strong>{item.lifecycle}
+            {item.replacement && <a href={"/boxes/" + boxPath(item.replacement)}>Use {item.replacement}</a>}
+          </div>)}
+        </> : <LoadState {...status} />}
+      </section> : retired ? <section className="interior">
+        <a className="back" href={home}>Back to catalogue</a>
+        <h1>{retired.name} is retired</h1>
+        {retired.replacement && <a href={"/boxes/" + boxPath(retired.replacement)}>Use {retired.replacement}</a>}
+      </section> : workspace ? account.data ? <Workspace account={account.data} refresh={account.refresh} admin={path === "/admin"} /> : <LoadState {...account} />
         : path === "/publish" ? account.data || account.error ? <Publish session={!!account.data?.namespaces.length} /> : <LoadState {...account} />
         : path === "/" ? <Catalogue demo={demo} />
         : detail ? <BoxPage path={detail} demo={demo} home={home} />
@@ -239,7 +261,7 @@ function Catalogue({ demo }: { demo: boolean }) {
     {!loading && !failed && (rows.length ? <table className="results">
       <thead><tr><th scope="col">Box</th><th scope="col">Release</th><th scope="col">Providers</th><th scope="col">Architectures</th></tr></thead>
       <tbody>{rows.map(({ box, release, artifacts }) => <tr key={box.name}>
-        <td data-label="Box"><div className="box-cell"><Box aria-hidden="true" /><div><a className="box-link" href={`/boxes/${boxPath(box.name)}${demo ? "?demo" : ""}`}>{box.name}</a><p>{box.description}</p></div></div></td>
+        <td data-label="Box"><div className="box-cell"><Box aria-hidden="true" /><div><a className="box-link" href={`/boxes/${boxPath(box.name)}${demo ? "?demo" : ""}`}>{box.name}</a>{box.lifecycle === "deprecated" && <strong> · Deprecated</strong>}<p>{box.description}</p></div></div></td>
         <td data-label="Release"><time dateTime={release.releasedAt}>{formatDate(release.releasedAt)}</time></td>
         <td data-label="Providers"><div className="chips">{[...new Set(artifacts.map(item => item.provider))].map(key => <button className="chip" key={key} onClick={() => toggleProvider(key)}
           aria-pressed={selectedProviders.includes(key)}>{providers[key] || key}</button>)}</div></td>
@@ -291,6 +313,8 @@ function Details({ box, home }: { box: PublishedBox; home: string }) {
     <a className="back" href={home}><ArrowLeft size={18} /> Discover boxes</a>
     <h1>{box.name}</h1>
     <p className="lede">{box.description}</p>
+    {box.lifecycle === "deprecated" && <p className="notice">This box is deprecated. {box.replacement &&
+      <a href={"/boxes/" + boxPath(box.replacement)}>Use {box.replacement} instead.</a>}</p>}
     {box.example && <p className="demo-note">Example record. Downloads and install commands appear on published boxes.</p>}
     <div className="detail-grid">
       <section aria-labelledby="release-title">
@@ -305,7 +329,10 @@ function Details({ box, home }: { box: PublishedBox; home: string }) {
               <button className="text-button" aria-pressed={artifact === item} onClick={() => setSelectedArtifact(key)}>{providers[item.provider]} · {item.architecture}</button>
               {item.path && (signIn ? <a href="/account">Sign in to download</a> : <a href={item.path} download aria-label={`Download ${providers[item.provider]} ${item.architecture}`}><Download size={18} /> Download</a>)}
               <p>{kitchenSupport(item.provider)}</p>
-              {item.sha256 && <details><summary>SHA-256</summary><code>{item.sha256}</code></details>}
+              {item.sha256 && <details><summary>SHA-256 and provenance</summary>
+                <p>Released {formatDate(release.releasedAt)}{item.bytes ? " · " + item.bytes.toLocaleString() + " bytes" : ""}</p>
+                {item.checksumOrigin && <p>Publisher-reported checksum source · {item.checksumOrigin}</p>}
+                <code>{item.sha256}</code></details>}
             </article>;
           })}
         </div>

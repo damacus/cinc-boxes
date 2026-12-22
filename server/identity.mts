@@ -1,3 +1,4 @@
+import { manageRegistry, registryStatus, services } from "./registry.mts";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseClient } from "./database.mts";
@@ -55,20 +56,23 @@ export async function audit(db: DatabaseClient, actor: string, action: string, t
     [actor, action, target, reason]);
 }
 
-export async function downloadAllowed(db: DatabaseClient, request: IncomingMessage) {
+export async function downloadPrincipal(db: DatabaseClient, request: IncomingMessage) {
   if (request.headers.authorization !== undefined) {
     const token = /^Bearer (\S{1,512})$/i.exec(request.headers.authorization)?.[1];
-    if (!token) return false;
+    if (!token) return null;
     const hash = digest(token);
-    const valid = await db.query(`UPDATE cli_tokens SET last_used_at=now()
-      WHERE token_sha256=$1 AND revoked_at IS NULL RETURNING id`, [hash]);
-    if (valid.rowCount) return true;
-    return !!(await db.query(`SELECT 1 FROM namespace_maintainers
-      WHERE token_sha256=$1 AND verified_at IS NOT NULL LIMIT 1`, [hash])).rowCount;
+    const { rows: [account] } = await db.query(`UPDATE cli_tokens SET last_used_at=now()
+      WHERE token_sha256=$1 AND revoked_at IS NULL RETURNING user_id`, [hash]);
+    if (account) return "user:" + String(account.user_id);
+    const legacy = await db.query(`SELECT 1 FROM namespace_maintainers
+      WHERE token_sha256=$1 AND verified_at IS NOT NULL LIMIT 1`, [hash]);
+    return legacy.rowCount ? "legacy:" + hash : null;
   }
   const hash = sessionDigest(request);
-  return !!hash && !!(await db.query(`SELECT 1 FROM web_sessions
-    WHERE token_sha256=$1 AND expires_at > statement_timestamp()`, [hash])).rowCount;
+  if (!hash) return null;
+  const { rows: [session] } = await db.query(`SELECT user_id FROM web_sessions
+    WHERE token_sha256=$1 AND expires_at > statement_timestamp()`, [hash]);
+  return session ? "user:" + String(session.user_id) : null;
 }
 
 function providers(env: Env) {
@@ -372,7 +376,8 @@ async function mutate(db: DatabaseClient, path: string, actor: string, data: Rec
       "DELETE FROM publisher_grants WHERE namespace=$1 AND user_id=$2", [namespace, userId]);
     if (!result.rowCount) problem(409, "Access did not change. Refresh and try again.");
     await audit(db, actor, grant ? "publisher.grant" : "publisher.revoke", userId + " " + namespace);
-  } else problem(405, "Method not allowed.");
+  } else if (path.startsWith("/api/admin/")) return manageRegistry(db, actor, path, data, audit);
+  else problem(405, "Method not allowed.");
   return { ok: true };
 }
 
@@ -413,7 +418,8 @@ async function auditHistory(db: DatabaseClient, query: URLSearchParams) {
   return { page, limit, total: Number(row.total), events: row.events ?? [] };
 }
 
-const endpoints = new Set(["/api/account", "/api/account/link", "/api/account/unlink",
+const endpoints = new Set(["/api/status", "/api/admin/services", "/api/admin/services/revoke",
+  "/api/admin/lifecycle", "/api/admin/maintenance", "/api/account", "/api/account/link", "/api/account/unlink",
   "/api/account/logout", "/api/account/code", "/api/account/tokens", "/api/admin/legacy/revoke",
   "/api/account/tokens/revoke", "/api/admin/access", "/api/admin/audit", "/api/admin/grants", "/api/admin/tokens/revoke"]);
 
@@ -435,8 +441,10 @@ export async function identityRoute(request: IncomingMessage, response: ServerRe
   };
   const db = await database();
   if (request.method === "GET") {
+    if (path === "/api/status") return send(await registryStatus(db, url.searchParams.get("summary") !== "1"));
     if (path === "/api/account") return send(await account(db, request, env));
     await requireAdmin(db, request, env);
+    if (path === "/api/admin/services") return send(await services(db));
     if (path === "/api/admin/access") return send({
       users: (await db.query(`SELECT a.id, a.login,
         COALESCE(jsonb_agg(jsonb_build_object('id',i.id,'login',i.login) ORDER BY i.provider)

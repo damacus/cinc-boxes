@@ -27,6 +27,14 @@ audit history at `/admin`. The local Compose example uses a development
 publisher token. Browser sign-in requires a configured OAuth application.
 [Configure sign-in, administrators and protected downloads](docs/site/src/deploy.md#enable-administration)
 
+## Operating the registry
+
+- [Administration, CI accounts, box lifecycle and status](docs/registry.md)
+- [Request limits, quotas and browser policy](docs/security-controls.md)
+- [Optional Traefik controls](deploy/traefik/README.md)
+- [Performance, metrics and dashboards](docs/performance.md)
+- [Bento sync, integrity checks, webhooks and recovery](docs/operations.md)
+
 ## Documentation
 
 [Read the published documentation](https://damacus.github.io/cinc-boxes/).

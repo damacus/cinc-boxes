@@ -79,3 +79,10 @@ export function useResource<T>(path: string | null, schema: z.ZodMiniType<T>) {
     refresh: () => setRevision(n => n + 1),
   };
 }
+
+export const statusSchema = z.object({
+  checkedAt: z.string(), message: z.string(),
+  notices: z.array(z.object({
+    name: z.string(), lifecycle: z.enum(["deprecated", "retired"]), replacement: z.nullable(z.string()),
+  })),
+});

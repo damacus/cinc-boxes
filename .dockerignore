@@ -11,3 +11,9 @@
 !src/**
 !tsconfig.json
 !vite.config.mjs
+
+!scripts/
+!scripts/sync-bento.mts
+!scripts/bento-*.json
+!scripts/input.mts
+!scripts/import-boxes.mts

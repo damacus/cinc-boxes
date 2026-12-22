@@ -3,10 +3,10 @@ import pg from "pg";
 import type { QueryResult } from "pg";
 import { z } from "zod/mini";
 
-const schema = (await Promise.all(["schema.sql", "identity.sql", "delivery.sql"].map(
+const schema = (await Promise.all(["schema.sql", "identity.sql", "delivery.sql", "security.sql", "registry.sql", "performance.sql", "operations.sql"].map(
   file => readFile(new URL(file, import.meta.url), "utf8"),
 ))).join("\n");
-const schemaVersion = 6;
+const schemaVersion = 7;
 const { Pool } = pg;
 
 export interface DatabaseClient {
@@ -45,6 +45,8 @@ export type RegistryBox = z.infer<typeof registryBoxSchema>;
 export type RegistryArtifact = z.infer<typeof registryArtifactSchema>;
 
 const boxRowSchema = z.object({
+  lifecycle: z.string(),
+  replacement: z.nullable(z.string()),
   name: z.string(),
   description: z.string(),
   version: z.string(),
@@ -60,7 +62,7 @@ const catalogueRowSchema = z.union([
 
 const catalogueQuery = `
   WITH matches AS MATERIALIZED (
-    SELECT box.name, box.description, latest.version, latest.notes, latest.released_at
+    SELECT box.name, box.description, box.lifecycle, public_replacement(box.replacement) AS replacement, latest.version, latest.notes, latest.released_at
     FROM boxes AS box
     CROSS JOIN LATERAL (
       SELECT release.version, release.notes, release.released_at
@@ -77,7 +79,7 @@ const catalogueQuery = `
       ORDER BY release.released_at DESC, string_to_array(release.version, '.')::integer[] DESC
       LIMIT 1
     ) AS latest
-    WHERE $1::text = '' OR strpos(lower(box.name || ' ' || box.description), $1) > 0
+    WHERE box.lifecycle <> 'retired' AND ($1::text = '' OR strpos(lower(box.name || ' ' || box.description), $1) > 0)
   ), selection AS (
     SELECT *
     FROM matches
@@ -107,7 +109,7 @@ const catalogueQuery = `
 `;
 
 const boxQuery = `
-  SELECT box.name, box.description, release.version, release.notes, release.released_at,
+  SELECT box.name, box.description, box.lifecycle, public_replacement(box.replacement) AS replacement, release.version, release.notes, release.released_at,
     variants.artifacts
   FROM boxes AS box
   JOIN releases AS release ON release.box_name = box.name
@@ -118,6 +120,7 @@ const boxQuery = `
         'architecture', variant.architecture,
         'bytes', artifact.bytes,
         'sha256', artifact.sha256,
+        'checksumOrigin', variant.checksum_origin,
         'defaultArchitecture', declared.default_architecture
       ) ORDER BY variant.provider COLLATE "C", variant.architecture COLLATE "C"
     ) AS artifacts
@@ -127,11 +130,15 @@ const boxQuery = `
     WHERE variant.box_name = release.box_name AND variant.version = release.version
       AND (NOT variant.pending_publication OR release.version = $2)
   ) AS variants
-  WHERE box.name = $1 AND ($3::boolean OR release.revoked_at IS NULL) AND (
+  WHERE box.name = $1 AND ($3::boolean OR box.lifecycle <> 'retired') AND ($3::boolean OR release.revoked_at IS NULL) AND (
     release.status = 'published' OR (release.status = 'publishing' AND release.version = $2)
   )
   ORDER BY release.released_at DESC NULLS LAST, string_to_array(release.version, '.')::integer[] DESC
 `;
+
+function lifecycleFields(row: z.infer<typeof boxRowSchema>) {
+  return row.lifecycle === "active" ? {} : { lifecycle: row.lifecycle, replacement: row.replacement };
+}
 
 function releaseFromRow(row: z.infer<typeof boxRowSchema>): z.infer<typeof registryReleaseSchema> {
   return {
@@ -209,6 +216,24 @@ export async function openDatabase(connectionString: string | undefined) {
     return pool.query<Record<string, unknown>, unknown[]>(text, params);
   }
 
+  // Cache the raw rows. Parsing a fresh copy prevents callers that rewrite
+  // paths or facets from changing subsequent results.
+  const pages = new Map<string, string>();
+  async function catalogueRows(params: unknown[]): Promise<unknown[]> {
+    const stamp = await cataloguePool.query<{ revision: string }>("SELECT revision FROM catalogue_revision WHERE singleton");
+    const key = JSON.stringify([stamp.rows[0].revision, params]);
+    const hit = pages.get(key);
+    if (hit) return JSON.parse(hit, (name, value: unknown) =>
+      name === "released_at" && typeof value === "string" ? new Date(value) : value) as unknown[];
+    const { rows } = await cataloguePool.query<Record<string, unknown>>(catalogueQuery, params);
+    const encoded = JSON.stringify(rows);
+    if (encoded.length <= 131072 && key.length <= 2048) {
+      if (pages.size >= 32) pages.delete(pages.keys().next().value ?? "");
+      pages.set(key, encoded);
+    }
+    return rows;
+  }
+
   return {
     query,
     close: () => Promise.all([pool.end(), cataloguePool.end()]),
@@ -220,14 +245,14 @@ export async function openDatabase(connectionString: string | undefined) {
       const selectedPage = checkedNumber(page, 1, 1000000);
       const selectedLimit = checkedNumber(limit, 25, 100);
       await ensureSchema();
-      const { rows } = await cataloguePool.query<Record<string, unknown>>(catalogueQuery, [
+      const rows = await catalogueRows([
         search?.trim().toLowerCase() ?? "", providers ?? [], architecture ?? "", sort === "name" ? "name" : "recent",
         selectedLimit, (selectedPage - 1) * selectedLimit,
       ]);
       const selection = rows.map(row => catalogueRowSchema.parse(row));
       return {
         boxes: selection.filter(row => row.name !== null).map(row => ({
-          name: row.name, description: row.description, versions: [releaseFromRow(row)],
+          ...lifecycleFields(row), name: row.name, description: row.description, versions: [releaseFromRow(row)],
         })),
         total: Number(selection[0].total),
         page: selectedPage,
@@ -244,7 +269,7 @@ export async function openDatabase(connectionString: string | undefined) {
       const versions = rows.map(row => boxRowSchema.parse(row));
       const [box] = versions;
       if (!box) return undefined;
-      return { name: box.name, description: box.description, versions: versions.map(releaseFromRow) };
+      return { ...lifecycleFields(box), name: box.name, description: box.description, versions: versions.map(releaseFromRow) };
     },
   };
 }

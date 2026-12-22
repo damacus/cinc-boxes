@@ -4,6 +4,8 @@ const artifactSchema = z.object({
   provider: z.string(),
   architecture: z.string(),
   path: z.optional(z.string()),
+  bytes: z.optional(z.number()),
+  checksumOrigin: z.optional(z.string()),
   sha256: z.optional(z.string()),
 });
 
@@ -17,6 +19,8 @@ export const publishedReleaseSchema = z.object({
 export const publishedBoxSchema = z.object({
   name: z.string(),
   description: z.string(),
+  lifecycle: z.optional(z.string()),
+  replacement: z.nullish(z.string()),
   example: z.optional(z.boolean()),
   versions: z.tuple([publishedReleaseSchema], publishedReleaseSchema),
 });

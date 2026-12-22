@@ -117,7 +117,7 @@ async function createIfMissing(operation: () => Promise<unknown>) {
   }
 }
 
-export async function importVariant({ origin, token, record, verified }: Credentials & { record: VariantRecord; verified?: Verification }) {
+export async function importVariant({ origin, token, record, verified, appendVariant = false }: Credentials & { record: VariantRecord; appendVariant?: boolean; verified?: Verification }) {
   const evidence = verified ?? await verifyVariant(record);
   const { name, version, provider, architecture, file } = record;
   const box = new URLSearchParams({ box: name });
@@ -129,7 +129,7 @@ export async function importVariant({ origin, token, record, verified }: Credent
     version, notes: record.notes || "Imported historical release. Original box bytes preserved.",
   } }));
   const upload = recordFields(await api(origin, token, `/api/publish/uploads?${release}`, "POST", { json: {
-    provider, architecture, ...evidence, ...(record.attestation ? { attestation: record.attestation } : {}),
+    provider, architecture, ...(appendVariant ? { appendVariant } : {}), ...evidence, ...(record.attestation ? { attestation: record.attestation } : {}),
   } }));
   if (upload.state === "completed") return { ...upload, reused: true };
 

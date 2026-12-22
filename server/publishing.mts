@@ -1,3 +1,4 @@
+import { checkNamespaceQuota, securityLimits } from "./security.mts";
 import { checkOrigin, sessionDigest } from "./identity.mts";
 import { createHash, randomUUID } from "node:crypto";
 import type { IncomingMessage } from "node:http";
@@ -35,7 +36,7 @@ const uploadSessionRow = z.extend(releaseIdentityRow, {
   staging_key: z.string(), upload_id: z.nullable(z.string()), bytes: databaseBytes, expected_sha256: z.nullable(z.string()),
   status: z.enum(["open", "completing", "completed", "abandoned"]), sha256: z.nullable(z.string()),
   checksum_origin: z.enum(["local", "upstream"]), source_url: z.nullable(z.string()), attestation: z.unknown(),
-  stock_upload: z.boolean(),
+  stock_upload: z.boolean(), append_variant: z.boolean(),
 });
 const activeUploadSessionRow = z.extend(uploadSessionRow, { active: z.boolean() });
 const staleUploadSessionRow = z.pick(uploadSessionRow, { id: true, staging_key: true, upload_id: true });
@@ -121,7 +122,7 @@ function versionState(row: ReleaseRow, artifacts: PublishingArtifact[] = []) {
   };
 }
 
-export function publishing({ database, storage, tar, origin }: { origin?: string; database: DatabaseProvider; storage: ObjectStore; tar: string }) {
+export function publishing({ database, storage, tar, origin, limits = securityLimits({}) }: { limits?: ReturnType<typeof securityLimits>; origin?: string; database: DatabaseProvider; storage: ObjectStore; tar: string }) {
   let streamingUploads = 0;
 
   function reserveUpload() {
@@ -159,7 +160,14 @@ export function publishing({ database, storage, tar, origin }: { origin?: string
     return [...boxes.values()];
   }
 
+  async function allowPublishing(client: DatabaseClient, name: string) {
+    const { rows: [box] } = await client.query("SELECT lifecycle FROM boxes WHERE name=$1 FOR SHARE", [name]);
+    if (box?.lifecycle === "retired") problem(409, "This box has been retired.");
+    return box;
+  }
+
   async function releaseRow(client: DatabaseClient, name: string, version: string | null) {
+    await allowPublishing(client, name);
     const { rows } = await client.query("SELECT * FROM releases WHERE box_name=$1 AND version=$2 FOR UPDATE", [name, version]);
     if (!rows[0]) problem(404, "Version not found.");
     if (rows[0].revoked_at) problem(409, "Restore this release before changing it.");
@@ -215,7 +223,8 @@ export function publishing({ database, storage, tar, origin }: { origin?: string
         if (expected !== null && expected !== sha256) problem(409, "That variant already references different bytes.");
         return { status: 200, value: sessionInfo({ id: null, status: "completed", sha256 }) };
       }
-      if (release.status !== "draft" && !stockUpload) problem(409, "This release can no longer accept variants.");
+      const append = release.status === "published" && payload.appendVariant === true;
+      if (release.status !== "draft" && !stockUpload && !append) problem(409, "This release can no longer accept variants.");
       const { rows: [row] } = await client.query(`SELECT * FROM upload_sessions WHERE ${match}
         AND status IN ('open','completing') AND last_activity >= ${activeSince} FOR UPDATE`, identity);
       if (row) {
@@ -228,11 +237,12 @@ export function publishing({ database, storage, tar, origin }: { origin?: string
       await client.query(`UPDATE upload_sessions SET status='abandoned' WHERE ${match}
         AND status IN ('open','completing') AND last_activity < ${activeSince}`, identity);
       const id = randomUUID();
+      await checkNamespaceQuota(client, namespace, bytes, limits);
       const key = `staging/${id}.box`;
       await client.query(`INSERT INTO upload_sessions
-        (id, box_name, version, provider, architecture, staging_key, bytes, expected_sha256, checksum_origin, source_url, attestation, stock_upload)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
-      [id, ...identity, key, bytes, expected, checksumOrigin, sourceUrl, attestation, stockUpload]);
+        (id, box_name, version, provider, architecture, staging_key, bytes, expected_sha256, checksum_origin, source_url, attestation, stock_upload, append_variant)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+      [id, ...identity, key, bytes, expected, checksumOrigin, sourceUrl, attestation, stockUpload, append]);
       return { status: 201, value: sessionInfo({ id, status: "open" }) };
     });
   }
@@ -305,7 +315,7 @@ export function publishing({ database, storage, tar, origin }: { origin?: string
         const session = await getSession(client, id, digest, true);
         if (session.status === "completed") return sessionInfo(session);
         ensureActive(session);
-        if (release.status !== "draft" && !session.stock_upload) problem(409, "This release can no longer accept variants.");
+        if (release.status !== "draft" && !session.stock_upload && !(session.append_variant && release.status === "published")) problem(409, "This release can no longer accept variants.");
         const parts = await partList(client, id);
         if (!await storage.stat(session.staging_key)) {
           if (!session.upload_id) throw new Error("Upload session has no multipart upload ID.");
@@ -430,12 +440,15 @@ export function publishing({ database, storage, tar, origin }: { origin?: string
 
   async function maintenance() {
     const db = await database();
+    await db.query("DELETE FROM registry_outbox WHERE occurred_at <= now() - interval '7 days'");
+    await db.query("DELETE FROM download_leases WHERE expires_at <= now()");
     await db.query("DELETE FROM web_sessions WHERE expires_at <= now()");
     await db.query("DELETE FROM cli_codes WHERE expires_at <= now()");
     await db.query("DELETE FROM vagrant_upload_grants WHERE expires_at <= now()");
-    const pending = await db.query(`SELECT r.box_name,r.version FROM releases r WHERE status='publishing'
+    const pending = await db.query(`SELECT r.box_name,r.version FROM releases r
+      JOIN boxes b ON b.name=r.box_name WHERE b.lifecycle <> 'retired' AND (status='publishing'
       OR (status='published' AND revoked_at IS NULL AND EXISTS (SELECT 1 FROM variants v WHERE v.box_name=r.box_name AND v.version=r.version
-        AND v.pending_publication)) ORDER BY released_at LIMIT 10`);
+        AND v.pending_publication))) ORDER BY released_at LIMIT 10`);
     for (const row of pending.rows) {
       try {
         const { box_name: name, version } = releaseIdentityRow.parse(row);
@@ -496,8 +509,7 @@ export function publishing({ database, storage, tar, origin }: { origin?: string
     if (typeof notes !== "string" || notes.length > 2000) problem(400, "Release notes must be at most 2,000 characters.");
     return db.transaction(async client => {
       await authorised(client, namespace, digest);
-      const existing = await client.query("SELECT 1 FROM boxes WHERE name=$1", [name]);
-      if (!existing.rowCount) problem(404, "Box not found.");
+      if (!await allowPublishing(client, name)) problem(404, "Box not found.");
       const { rows } = await client.query(`INSERT INTO releases (box_name,version,notes) VALUES ($1,$2,$3)
         ON CONFLICT DO NOTHING RETURNING *`, [name, version, notes.trim()]);
       const [row] = reuseExisting && !rows.length
