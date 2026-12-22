@@ -78,6 +78,10 @@ test("namespace permissions, scheduling, history, subscriptions and public disco
   const trend=async()=> (await (await fetch(origin+"/api/trending")).json()).boxes.find(row=>row.name===name);
   assert.deepEqual(await trend(),{name,downloads:1,recent:1});
   assert.equal((await api(workspace)).variants[0].transferred,20);
+  await db.query("UPDATE daily_downloads SET day=(now() AT TIME ZONE 'UTC')::date-7 WHERE box_name=$1",[name]);
+  assert.equal(await trend(),undefined);
+  await db.query("UPDATE daily_downloads SET day=(now() AT TIME ZONE 'UTC')::date WHERE box_name=$1",[name]);
+  assert.equal((await trend()).recent,1);
   await db.query("UPDATE releases SET revoked_at=now() WHERE box_name=$1",[name]);
   assert.equal(await trend(),undefined);
   assert.doesNotMatch(await feed("rss"),/<item>/);

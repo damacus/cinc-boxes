@@ -116,7 +116,7 @@ export function Discovery({ demo, list }: { demo: boolean; list: List }) {
       <h2>Trending boxes</h2><p>Ranked by downloads in the last 7 UTC days, including today.</p>
       {!result ? <p role="status">Loading downloads…</p>
         : !result.data ? <p role="alert">Downloads unavailable. <button className="text-button" onClick={retry}>Try again</button></p>
-        : !result.data.boxes.length ? <p>No download activity yet.</p>
+        : !result.data.boxes.length ? <p>No full downloads in the last seven UTC days.</p>
         : <ol>{result.data.boxes.map(({ name, downloads, recent }, index) => <li key={name}>
           <a href={"/boxes/" + boxPath(name)}>{index + 1}. {name}</a>
           <strong>{recent.toLocaleString()} in 7 days</strong><span>{downloads.toLocaleString()} overall</span>

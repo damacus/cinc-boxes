@@ -12,7 +12,7 @@ export async function trending(db: DatabaseClient) {
     FROM totals t JOIN releases r USING(box_name,version)
     JOIN boxes b ON b.name=t.box_name LEFT JOIN recent d USING(box_name,version)
     WHERE b.lifecycle <> 'retired' AND r.status='published' AND r.revoked_at IS NULL
-    GROUP BY b.name HAVING sum(t.count)>0 ORDER BY recent DESC,downloads DESC,b.name LIMIT 20`);
+    GROUP BY b.name HAVING sum(d.count)>0 ORDER BY recent DESC,downloads DESC,b.name LIMIT 20`);
   return {boxes: result.rows};
 }
 

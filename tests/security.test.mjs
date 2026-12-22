@@ -17,6 +17,9 @@ test("admission isolates peers and auth traffic, refills gradually and rejects u
     assert.throws(() => check(path), { status: 429 });
   }
   check("/api/catalogue");
+  for (const feed of ["/feeds/releases.atom", "/feeds/releases.rss"]) {
+    assert.throws(() => check(feed), { status: 429 });
+  }
   assert.throws(() => check("/artifacts/example"), { status: 429 });
   check("/health");
   for (const value of ["-1", "NaN", "0", "1.1", "9007199254740992"]) {
