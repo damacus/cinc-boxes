@@ -32,7 +32,7 @@ const feed = z.object({
   releases: z.array(release).refine(items => new Set(items.map(r => r.version)).size === items.length),
 });
 const inventory = z.array(z.object({
-  name: z.string(), versions: z.array(z.object({
+  name: z.string(), lifecycle: z.enum(["active", "deprecated", "retired"]), versions: z.array(z.object({
     version, notes: z.string(), revoked: z.boolean().optional(),
     state: z.enum(["draft", "published", "publishing"]), artifacts: z.array(variant),
   })),
@@ -61,7 +61,9 @@ async function read(registry: Registry, path: string, archive = false) {
 async function plan(source: Registry, target: Registry, name: string, warn = false) {
   const notes = "Mirrored from " + source.origin + "/api/v1/catalogue/" + name;
   const boxes = inventory.parse(await (await read(target, "/api/publish/boxes")).json());
-  const local = boxes.find(box => box.name === name)?.versions ?? [];
+  const destination = boxes.find(box => box.name === name);
+  if (destination?.lifecycle === "retired") fail(name + " is retired at the destination. Review the private registry lifecycle.");
+  const local = destination?.versions ?? [];
   const response = await read(source, "/api/v1/catalogue/" + name);
   const data = response.status === 404 ? { name, lifecycle: "retired", releases: [] } : feed.parse(await response.json());
   if (data.name !== name) fail(name + " catalogue identity mismatch.");

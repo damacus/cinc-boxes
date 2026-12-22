@@ -98,7 +98,10 @@ async function checkProject(pin: Lock) {
         : /^\s*(box|box_url|box_version|box_arch|provider):\s*(.*)$/.exec(line);
       if (!match) continue;
       const [, field, value] = match;
-      const literal = /^(['"])(.*?)\1\s*(?:#.*)?$/.exec(value)?.[2]
+      const setting = file === "Vagrantfile" && field === "provider"
+        ? value.replace(/\s+do(?:\s*\|\s*\w+\s*\|)?\s*(?:#.*)?$/, "")
+        : value;
+      const literal = /^(['"])(.*?)\1\s*(?:#.*)?$/.exec(setting)?.[2]
         ?? (file !== "Vagrantfile" ? /^(\S+)\s*(?:#.*)?$/.exec(value)?.[1] : undefined);
       if (literal !== expected[field]) fail(file + " " + field + " differs or is dynamic. Check against the catalogue configuration.");
       if (field === "box") box = true;

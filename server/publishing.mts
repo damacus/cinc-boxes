@@ -48,7 +48,7 @@ type UploadSession = z.infer<typeof activeUploadSessionRow>;
 type UploadPart = { partNumber: number; etag: string; bytes: number };
 type PublishingArtifact = { provider: string; architecture: string; sha256: string; bytes: number; createdAt?: string };
 export type PublishingRelease = ReturnType<typeof versionState>;
-export type PublishingBox = { name: string; description: string; createdAt: Date; versions: PublishingRelease[] };
+export type PublishingBox = { name: string; lifecycle?: string; description: string; createdAt: Date; versions: PublishingRelease[] };
 
 export const artifactKey = (checksum: string) => `artifacts/${checksum}.box`;
 export const metadataKey = (name: string) => `published/metadata/${name}.json`;
@@ -138,7 +138,7 @@ export function publishing({ database, storage, tar, origin, limits = securityLi
     if (!verified.rowCount) problem(403, "Enter a verified namespace publishing token.");
     await recordTokenUse(db, digest);
     const { rows } = await db.query(`
-      SELECT b.name, b.description, b.created_at AS box_created_at, r.version, r.notes, r.status, r.revoked_at, r.released_at, r.created_at,
+      SELECT b.name, b.description, b.lifecycle, b.created_at AS box_created_at, r.version, r.notes, r.status, r.revoked_at, r.released_at, r.created_at,
         COALESCE((SELECT json_agg(json_build_object(
           'provider', v.provider, 'architecture', v.architecture, 'sha256', v.sha256, 'bytes', a.bytes, 'createdAt', v.created_at
         ) ORDER BY v.provider, v.architecture)
@@ -154,7 +154,7 @@ export function publishing({ database, storage, tar, origin, limits = securityLi
       const { name, description, created_at: createdAt } = boxRow.parse({ ...row, created_at: row.box_created_at });
       let box = boxes.get(name);
       if (!box) {
-        box = { name, description, createdAt, versions: [] };
+        box = { name, description, createdAt, lifecycle: z.enum(["active", "deprecated", "retired"]).parse(row.lifecycle), versions: [] };
         boxes.set(name, box);
       }
       if (row.version !== null) box.versions.push(versionState(releaseRowSchema.parse(row), publishingArtifacts.parse(row.artifacts)));

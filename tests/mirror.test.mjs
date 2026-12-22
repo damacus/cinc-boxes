@@ -16,7 +16,7 @@ const sha256 = createHash("sha256").update("box").digest("hex");
 function fixture(t) {
   const variants = ["amd64", "arm64"].map(architecture => ({ architecture, provider: "qemu", bytes: 3, sha256 }));
   const feed = { schemaVersion: 1, name, lifecycle: "active", releases: [{ version: "1.9.0", variants }, { version, variants }] };
-  const local = { name, versions: [] };
+  const local = { name, lifecycle: "active", versions: [] };
   const writes = [], downloads = [];
   const state = { feed, variants, local, writes, downloads, archive: "box" };
   let active;
@@ -88,6 +88,15 @@ test("reject malformed records, unexpected names and unrelated drafts", async t 
   local.versions.push({ version, state: "draft", notes: "Manual", artifacts: [] });
   await assert.rejects(sync(), /unrelated/);
   assert.deepEqual([downloads, writes], [[], []]);
+});
+
+test("retired destinations cannot report an unchanged mirror", async t => {
+  const {local, downloads, writes} = fixture(t);
+  await sync();
+  local.lifecycle = "retired";
+  downloads.length = writes.length = 0;
+  await assert.rejects(sync(), /retired at the destination/);
+  assert.deepEqual([downloads,writes],[[],[]]);
 });
 
 test("reject a corrupt second archive before uploading the first", async t => {

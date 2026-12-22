@@ -63,6 +63,11 @@ test("doctor checks protected metadata, scoped HEAD and literal project settings
     ["GET", "/metadata/local/test.json", "Bearer secret"],
     ["HEAD", "/artifacts/local/test/1.10.0/virtualbox/amd64/" + sha + ".box", "Bearer secret"],
   ]);
+  for (const provider of ["virtualbox", "parallels"]) {
+    await writeFile(file, 'config.vm.box = "local/test"\nconfig.vm.provider "' + provider + '" do |vb|\n  vb.memory = 1024\nend');
+    if (provider === "virtualbox") await run("doctor", ...options);
+    else await assert.rejects(run("doctor", ...options), /Vagrantfile provider differs/);
+  }
   await writeFile(file, 'config.vm.box = "local/other"');
   await assert.rejects(run("doctor", ...options), /Vagrantfile box differs/);
   await writeFile(file, "config.vm.box = ENV.fetch('secret')");

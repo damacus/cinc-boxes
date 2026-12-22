@@ -1,6 +1,6 @@
 # Mirror selected boxes to a private Cinc Boxes registry
 
-Use a dedicated private registry with access controls already in place. Publishing makes the box available to that registry’s readers. Check redistribution rights first. Reserve the selected names for this job and run one writer at a time.
+Upgrade the destination to a version that includes lifecycle status in the publisher inventory before mirroring. The job refuses retired destinations and inventory entries without lifecycle data. Use a dedicated private registry with access controls already in place. Publishing makes the box available to that registry’s readers. Check redistribution rights first. Reserve the selected names for this job and run one writer at a time.
 
 Set `VAGRANT_SERVER_URL` to the trusted upstream HTTPS origin. Supply `VAGRANT_CLOUD_TOKEN` only for protected upstream downloads. Store a separate destination namespace publishing token in `BOX_IMPORT_TOKEN`. The job needs this token even for a preview so it can check the private inventory. Both origins must use HTTPS except for loopback tests. Redirects are refused.
 

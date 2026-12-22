@@ -99,4 +99,7 @@ test("namespace permissions, scheduling, history, subscriptions and public disco
   assert.equal((await fetch(endpoint)).status,404);
   assert.doesNotMatch(await feed("rss"),/<item>/);
   assert.deepEqual((await db.query("SELECT event FROM registry_outbox WHERE name=$1",[name])).rows,[{event:"release.published"}]);
+  assert.equal((await api("boxes"))[0].lifecycle,"active");
+  await db.query("UPDATE boxes SET lifecycle='retired' WHERE name=$1",[name]);
+  assert.equal((await api("boxes"))[0].lifecycle,"retired");
 });
