@@ -105,3 +105,18 @@ test("archive range support and publisher responses match the registry", async (
   }
   assert.equal(components.schemas.Upload.properties.sha256.nullable, true);
 });
+
+test("binary requests declare their length and download access depends on configuration", async () => {
+  const { paths } = JSON.parse(await readFile(new URL("openapi.json", output), "utf8"));
+  for (const methods of Object.values(paths)) {
+    for (const operation of Object.values(methods)) {
+      if (operation.requestBody?.content["application/octet-stream"]) {
+        assert.ok(operation.parameters.some(p => p.name === "Content-Length" && p.in === "header" && p.required));
+      }
+      if (operation["x-access"] === "Download") {
+        assert.deepEqual(operation.security, [{Token: []}, {Session: []}, {}]);
+        assert.match(operation.description, /BOX_REQUIRE_AUTH=false/);
+      }
+    }
+  }
+});

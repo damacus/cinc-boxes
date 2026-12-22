@@ -8,7 +8,7 @@ section: api
 
 <p>Use the registry origin for every path below. <a href="{{ '/openapi.json' | relative_url }}">Download the OpenAPI 3.0 document</a> for request bodies, parameter types and responses.</p>
 <h2>Choose credentials</h2>
-<p>Browse the catalogue without signing in. Protected metadata and archives accept a browser session or a Cinc CLI token. Use the bearer token in the Authorization header. A publisher also needs a grant for the target namespace. CI credentials publish only.</p>
+<p>Browse the catalogue without signing in. Registries require authentication by default. When <code>BOX_REQUIRE_AUTH=false</code>, metadata and archives allow anonymous reads. Protected metadata and archives accept a browser session or a Cinc CLI token. Use the bearer token in the Authorization header. A publisher also needs a grant for the target namespace. CI credentials publish only.</p>
 <p>Account and administrator requests use the browser session. Send a matching Origin on browser writes and a JSON object, even when empty, on account actions. Treat login codes, grant URLs and token responses as secrets. Metrics use a separate scrape token.</p>
 <h2>Find a variant</h2>
 <pre tabindex="0" aria-label="Catalogue search example"><code>curl -fsSG http://127.0.0.1:4174/api/catalogue \

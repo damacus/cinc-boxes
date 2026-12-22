@@ -292,7 +292,8 @@
           },
           {
             "Session": []
-          }
+          },
+          {}
         ],
         "parameters": [
           {
@@ -326,7 +327,8 @@
           "default": {
             "$ref": "#/components/responses/Failure"
           }
-        }
+        },
+        "description": "A token or session is required by default. Anonymous reads are available when BOX_REQUIRE_AUTH=false."
       }
     },
     "/api/v1/box/{namespace}/{box}": {
@@ -343,7 +345,8 @@
           },
           {
             "Session": []
-          }
+          },
+          {}
         ],
         "parameters": [
           {
@@ -377,7 +380,8 @@
           "default": {
             "$ref": "#/components/responses/Failure"
           }
-        }
+        },
+        "description": "A token or session is required by default. Anonymous reads are available when BOX_REQUIRE_AUTH=false."
       }
     },
     "/metadata/{namespace}/{box}.json": {
@@ -394,7 +398,8 @@
           },
           {
             "Session": []
-          }
+          },
+          {}
         ],
         "parameters": [
           {
@@ -428,7 +433,8 @@
           "default": {
             "$ref": "#/components/responses/Failure"
           }
-        }
+        },
+        "description": "A token or session is required by default. Anonymous reads are available when BOX_REQUIRE_AUTH=false."
       }
     },
     "/artifacts/{namespace}/{box}/{version}/{provider}/{architecture}/{sha256}.box": {
@@ -445,7 +451,8 @@
           },
           {
             "Session": []
-          }
+          },
+          {}
         ],
         "parameters": [
           {
@@ -535,7 +542,8 @@
           "416": {
             "description": "Requested byte range cannot be served"
           }
-        }
+        },
+        "description": "A token or session is required by default. Anonymous reads are available when BOX_REQUIRE_AUTH=false."
       },
       "head": {
         "tags": [
@@ -550,7 +558,8 @@
           },
           {
             "Session": []
-          }
+          },
+          {}
         ],
         "parameters": [
           {
@@ -610,7 +619,8 @@
           "default": {
             "$ref": "#/components/responses/Failure"
           }
-        }
+        },
+        "description": "A token or session is required by default. Anonymous reads are available when BOX_REQUIRE_AUTH=false."
       }
     },
     "/artifacts/{sha256}.box": {
@@ -1047,6 +1057,18 @@
             "schema": {
               "type": "integer",
               "minimum": 1
+            }
+          },
+          {
+            "name": "Content-Length",
+            "in": "header",
+            "required": true,
+            "description": "Exact number of bytes in this request body.",
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1,
+              "maximum": 34359738368
             }
           }
         ],
@@ -3397,6 +3419,18 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "Content-Length",
+            "in": "header",
+            "required": true,
+            "description": "Exact number of bytes in this request body.",
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1,
+              "maximum": 34359738368
+            }
           }
         ],
         "requestBody": {
@@ -3423,6 +3457,9 @@
           },
           "default": {
             "$ref": "#/components/responses/Failure"
+          },
+          "400": {
+            "description": "Missing or invalid archive length, or body size mismatch"
           }
         }
       }
