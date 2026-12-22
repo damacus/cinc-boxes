@@ -28,6 +28,11 @@ export function createMetrics(env: NodeJS.ProcessEnv) {
       if (!scope) return;
       try {
         await db.query(`
+          WITH daily AS (
+            INSERT INTO daily_downloads AS activity(day,box_name,version,downloads)
+              SELECT (now() AT TIME ZONE 'UTC')::date,$1,$2,1 WHERE $5::bigint=1
+              ON CONFLICT(day,box_name,version) DO UPDATE SET downloads=activity.downloads+1
+          )
           INSERT INTO variant_downloads AS d (box_name,version,provider,architecture,downloads,ranges,bytes)
           VALUES ($1,$2,$3,$4,$5,$6,$7)
           ON CONFLICT (box_name,version,provider,architecture) DO UPDATE SET

@@ -55,19 +55,27 @@ export async function dispatch(db: DatabaseClient, target: string, secret: strin
     const body = JSON.stringify({ id: row.id, event: row.event, name: row.name, version: row.version, occurredAt: row.occurred_at });
     const timestamp = String(Math.floor(Date.now()/1000));
     const signature = createHmac("sha256",secret).update(timestamp + "." + body).digest("hex");
+    let ok = false;
     try {
       const result = await send(url, {
         method: "POST", redirect: "error", signal: AbortSignal.timeout(10000), body,
         headers: { "Content-Type": "application/json", "X-Cinc-Timestamp": timestamp, "X-Cinc-Signature": "sha256=" + signature },
       });
       await result.body?.cancel();
-      if (!result.ok) throw new Error("Receiver unavailable");
+      ok = result.ok;
     } catch {
+      // Record transport failures without retaining endpoint details.
+    }
+    await db.query(`WITH recorded AS (
+      INSERT INTO webhook_attempts(id,attempt,name,version,event,delivered)
+      VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING
+    ) DELETE FROM registry_outbox WHERE id=$1 AND $6::boolean`,
+      [row.id,row.attempts,row.name,row.version,row.event,ok]);
+    if (!ok) {
       console.error("Webhook delivery failed", row.id, row.attempts);
       failures++;
       continue;
     }
-    await db.query("DELETE FROM registry_outbox WHERE id=$1", [row.id]);
     delivered++;
   }
   return { delivered, failures };

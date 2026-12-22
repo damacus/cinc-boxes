@@ -30,6 +30,12 @@ test("outbox observes committed publication and moderation once and retries fail
       assert.deepEqual(received.sort(),["box.deprecated","release.published","release.restored","release.revoked"]);
       const {rows}=await client.query("SELECT attempts FROM registry_outbox WHERE name=$1 AND available_at>now()",[name]);
       assert.deepEqual(rows,[{attempts:1}]);
+      await client.query("UPDATE registry_outbox SET available_at=now() WHERE name=$1",[name]);
+      assert.deepEqual(await dispatch(client,"https://receiver.example","s".repeat(32),async()=>new Response("")),{delivered:1,failures:0});
+      const history=await client.query("SELECT attempt,delivered FROM webhook_attempts WHERE name=$1 ORDER BY attempt,delivered",[name]);
+      assert.equal(history.rows.length,5);
+      assert.deepEqual(history.rows[0],{attempt:1,delivered:false});
+      assert.deepEqual(history.rows.at(-1),{attempt:2,delivered:true});
       throw new Error("undo test scheduling");
     }).catch(e=>{if(e.message!=="undo test scheduling")throw e});
   } finally {

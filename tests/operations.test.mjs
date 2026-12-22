@@ -32,7 +32,7 @@ test("webhooks sign exact bytes, keep unsuccessful deliveries and reject redirec
   const url = "https://receiver.example/hook";
   const rows = [{id:"a",event:"release.published",attempts:1},{id:"b",event:"release.revoked",attempts:1}];
   const deleted = [];
-  const db = {query:async (sql,params)=>sql.startsWith("DELETE") ? deleted.push(params[0]) : {rows:rows.splice(0,1)}};
+  const db = {query:async (sql,params)=>sql.includes("DELETE FROM registry_outbox") ? (params[5] && deleted.push(params[0])) : {rows:rows.splice(0,1)}};
   await assert.rejects(dispatch(db,"http://receiver.example/",secret));
   await assert.rejects(dispatch(db,url,"weak"));
   const messages = [];

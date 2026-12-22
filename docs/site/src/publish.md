@@ -41,6 +41,26 @@ digest-pinned reference and a signed attestation. It verifies provenance and
 imports the original archive through the same publication path.
 [Signed OCI input decision](../../adr/0004-accept-signed-oci-input.md)
 
+## Manage releases
+
+On **Publish → Releases**, select a box and draft. Drop several archives or choose files. Set a provider and architecture for each file. Uploads run in sequence. Retry a failed item before switching drafts or leaving the page. To resume later, select the original file and variant again.
+
+**Release readiness** compares the verified variants with the last published release. A missing previous variant is a warning. Resolve any gaps in the planned inventory before publishing. The browser waits for an empty queue and no active uploads. **Refresh** checks for changes made by other publishers.
+
+**Schedule publication** uses the displayed local time zone. The registry checks due drafts every 30 seconds and rechecks access, verified variants and open uploads. Use a credential that will remain valid until publication. Logging out or revoking access can prevent publication. Scheduling applies to the draft as it exists when the job runs. Cancel or reschedule before editing it. A manual publication supersedes the schedule. Review failed schedules on the draft and submit a new time after fixing the cause.
+
+## Review a namespace
+
+Choose a namespace with an existing box in **Publish**.
+
+- **Analytics** shows full downloads, transferred bytes including ranges, and storage by box. Expand a row for each variant. Storage counts shared bytes once per variant, including drafts.
+- **Webhooks** selects which future events go to the operator's configured HTTPS receiver. The initial subscription includes every event. Clearing every checkbox stops new events. Previously queued events can still arrive. Inspect the latest 50 attempts over seven days, including failures and retries.
+- **Descriptions** lets you change several box descriptions. Preview each difference and apply the changes. Each box saves independently. Check individual results and refresh before reapplying conflicting edits. Archive contents are unchanged.
+
+## Publish from GitHub Actions
+
+The [publish-box action and example workflow step](https://github.com/damacus/cinc-boxes/tree/main/.github/actions/publish-box) upload an archive to an existing draft with a namespace service account. The default leaves the draft open. Verify the complete set of variants before releasing it.
+
 ## Publish an existing Bento build
 
 Use a clean Bento checkout with its Ruby dependencies installed and a passing build in `builds/testing_passed`. Check the configured Vagrant Cloud account in the Bento build settings. That namespace must match your Cinc grant. Have your secret manager set `VAGRANT_CLOUD_TOKEN` to a Cinc publisher credential before running the commands. Use a dedicated Vagrant home.

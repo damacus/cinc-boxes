@@ -9,6 +9,16 @@ Open a box in the catalogue, select the version, provider and architecture,
 and copy the command for that variant. For reproducible runs, keep the box
 version and variant explicit in your project.
 
+## Follow and compare releases
+
+Choose **Watch** beside a box. The watchlist lives in this browser on this registry. Open **Watchlist** to check for newer releases. Open a box to mark its latest release as seen. Removing a box or clearing browser data removes that preference. The colour theme also stays in this browser.
+
+**Trending** ranks up to 20 boxes by completed full downloads over seven UTC calendar days including today. Totals cover visible releases. Range requests do not count. Daily tracking starts when the registry is upgraded.
+
+Use the RSS or Atom links on the catalogue for the latest 50 releases across the registry. The links on a box page restrict the feed to that box. Feed entries include public release notes and link to the corresponding version.
+
+Select a version in the timeline and a provider and architecture in its table. **Compare releases** shows which variants changed, including sizes and checksums when available. Under **Configuration**, optionally enter a hostname and Kitchen suite. Copy the files, check the selected provider is installed, and run `vagrant validate` and `kitchen list` before creating a guest.
+
 ## Vagrant
 
 For a protected registry, first set `VAGRANT_SERVER_URL` to the registry

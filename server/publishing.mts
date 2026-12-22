@@ -5,7 +5,8 @@ import type { IncomingMessage } from "node:http";
 import { z } from "zod/mini";
 import { vagrantPublishing, type VagrantUploadGrant } from "./vagrant-publishing.mts";
 import { architectures, providers } from "../src/catalog.ts";
-import { inspectArchive, problem } from "./archives.mts";
+import { namespaceReport, setEvents } from "./workspace.mts";
+import { HttpError, inspectArchive, problem } from "./archives.mts";
 import { registryBoxSchema, type Database, type DatabaseClient, type RegistryBox } from "./database.mts";
 import type { ObjectStore } from "./object-store.mts";
 import {
@@ -23,6 +24,7 @@ const stockHeartbeatMs = 15_000;
 const activeSince = "statement_timestamp() - CASE WHEN stock_upload THEN interval '90 seconds' ELSE interval '24 hours' END";
 const uuid = /^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/;
 
+const scheduleTime = z.nullable(z.iso.datetime({ offset: true }));
 const checksumRow = z.object({ sha256: z.string() });
 const boxRow = z.object({ name: z.string(), description: z.string(), created_at: z.date() });
 const publishingArtifacts = z.array(z.object({
@@ -418,11 +420,16 @@ export function publishing({ database, storage, tar, origin, limits = securityLi
     });
   }
 
-  async function requestRelease(db: Database, digest: string, box: string | null, version: string | null, { allowStockUploads = false } = {}) {
+  async function requestRelease(db: Database, digest: string, box: string | null, version: string | null, { allowStockUploads = false, scheduleId = "" } = {}) {
     const { name, namespace } = boxIdentity(box);
     await db.transaction(async client => {
       await authorised(client, namespace, digest);
       const release = await releaseRow(client, name, version);
+      if (scheduleId) {
+        const current = await client.query(`SELECT 1 FROM releases WHERE box_name=$1 AND version=$2
+          AND schedule_id=$3 AND scheduled_at<=now() AND scheduled_by=$4 AND status='draft'`,[name,version,scheduleId,digest]);
+        if (!current.rowCount) problem(409,"Schedule changed.");
+      }
       if (release.status !== "draft") return;
       const identity = [name, version];
       const result = await client.query("SELECT 1 FROM variants WHERE box_name=$1 AND version=$2 LIMIT 1", identity);
@@ -433,13 +440,31 @@ export function publishing({ database, storage, tar, origin, limits = securityLi
         AND status IN ('open','completing') AND last_activity >= ${activeSince}
         AND (NOT $3::boolean OR NOT stock_upload) LIMIT 1`, [...identity, allowStockUploads]);
       if (active.rowCount) problem(409, "Complete active uploads before publishing.");
-      await client.query("UPDATE releases SET status='publishing', released_at=now() WHERE box_name=$1 AND version=$2", identity);
+      await client.query("UPDATE releases SET status='publishing', released_at=now(),scheduled_at=NULL,scheduled_by=NULL,schedule_id=NULL,schedule_failure=NULL WHERE box_name=$1 AND version=$2", identity);
     });
     return publish(db, name, version);
   }
 
   async function maintenance() {
     const db = await database();
+    await db.query("DELETE FROM webhook_attempts WHERE attempted_at < now()-interval '7 days'");
+    await db.query("DELETE FROM daily_downloads WHERE day < (now() AT TIME ZONE 'UTC')::date-6");
+    const due = await db.query(`SELECT box_name,version,scheduled_by,schedule_id FROM releases
+      WHERE scheduled_at<=now() AND status='draft' ORDER BY scheduled_at LIMIT 10`);
+    for (const row of due.rows) {
+      // The release lock and schedule ID distinguish this job from a replacement or cancellation.
+      try {
+        await requestRelease(db,String(row.scheduled_by),String(row.box_name),String(row.version),
+          {scheduleId:String(row.schedule_id)});
+      } catch (error) {
+        if (!(error instanceof HttpError) || error.status >= 500) {
+          console.error("Scheduled publication failed. Maintenance will retry.");
+          continue;
+        }
+        await db.query(`UPDATE releases SET scheduled_at=NULL,scheduled_by=NULL,schedule_id=NULL,schedule_failure=$1
+          WHERE schedule_id=$2 AND status='draft'`,[error.message,row.schedule_id]);
+      }
+    }
     await db.query("DELETE FROM registry_outbox WHERE occurred_at <= now() - interval '7 days'");
     await db.query("DELETE FROM download_leases WHERE expires_at <= now()");
     await db.query("DELETE FROM web_sessions WHERE expires_at <= now()");
@@ -529,6 +554,51 @@ export function publishing({ database, storage, tar, origin, limits = securityLi
     const name = searchParams.get("box");
     const version = searchParams.get("version");
     const method = request.method;
+    if (pathname === "/api/publish/namespace" && (method === "GET" || method === "POST")) {
+      const namespace = searchParams.get("namespace") ?? "";
+      const body = method === "POST" ? await readJson(request) : null;
+      const value = await db.transaction(async client => {
+        await authorised(client,namespace,digest);
+        if (body) await setEvents(client,namespace,body.events);
+        return namespaceReport(client,namespace,activeSince);
+      });
+      return {status:200,value};
+    }
+    if (pathname === "/api/publish/description" && method === "POST") {
+      const target = boxIdentity(name);
+      const {description,previous} = await readJson(request);
+      if (typeof description !== "string" || !description.trim() || description.length>250 || typeof previous !== "string") {
+        problem(400,"Provide the previous description and a new one of up to 250 characters.");
+      }
+      await authorised(db,target.namespace,digest);
+      return {status:200,value:await editMetadata(db,target.name,async client=>{
+        await authorised(client,target.namespace,digest);
+        await allowPublishing(client,target.name);
+        const change = await client.query("UPDATE boxes SET description=$2 WHERE name=$1 AND description=$3",
+          [target.name,description.trim(),previous]);
+        if (!change.rowCount) problem(409,"The description has changed. Refresh and try again.");
+        return {value:{updated:true},refresh:true};
+      })};
+    }
+    if (pathname === "/api/publish/schedule" && method === "POST") {
+      const target = boxIdentity(name);
+      const parsed = scheduleTime.safeParse((await readJson(request)).at);
+      if (!parsed.success) problem(400,"Include a valid date, time and UTC offset or Z.");
+      const at = parsed.data;
+      if (at !== null && !(Date.parse(at) > Date.now())) problem(400,"Choose a future date and time.");
+      await db.transaction(async client=>{
+        await authorised(client,target.namespace,digest);
+        const release = await releaseRow(client,target.name,version);
+        if (release.status !== "draft") problem(409,"Only drafts can be scheduled.");
+        if (at !== null) {
+          const ready = await client.query("SELECT FROM variants WHERE box_name=$1 AND version=$2 LIMIT 1",[name,version]);
+          if (!ready.rowCount) problem(409,"Upload a verified variant before scheduling.");
+        }
+        await client.query(`UPDATE releases SET scheduled_at=$3,scheduled_by=$4,schedule_id=$5,schedule_failure=NULL
+          WHERE box_name=$1 AND version=$2`,[name,version,at === null ? null : new Date(at),at === null ? null : digest,at === null ? null : randomUUID()]);
+      });
+      return {status:200,value:{at}};
+    }
     if (pathname === "/api/publish/boxes") {
       if (method === "GET") return { status: 200, value: await list(db, digest) };
       if (method === "POST") return createBox(db, digest, await readJson(request));
