@@ -71,8 +71,39 @@ your usual secrets manager. Use the following keys:
 | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | Credentials scoped to the bucket or prefix. |
 | `BOX_PUBLIC_ORIGIN` | Public HTTPS origin used in Vagrant download URLs. |
 | `BOX_UPLOAD_ORIGIN` | Optional origin that Vagrant can reach for stock publisher uploads. Defaults to `BOX_PUBLIC_ORIGIN` when set or the local registry address otherwise. Set it to the local Compose address when testing uploads with a different download origin. |
-| `BOX_NAMESPACE_MAINTAINERS` | JSON mapping namespaces to SHA-256 digests of verified maintainers' high-entropy tokens. Required for initial publishing access. |
+| `BOX_NAMESPACE_MAINTAINERS` | JSON mapping namespaces to SHA-256 digests of verified maintainers' high-entropy tokens. Optional for legacy publishers. |
+| `BOX_REQUIRE_AUTH` | Defaults to protected metadata and archives. Only the local development Compose stack defaults to `false`. |
+| `BOX_ADMIN_IDS` | Comma-separated stable provider IDs, for example `github:123,gitlab:456`. An administrator needs a separate namespace grant to publish. |
+| `BOX_GITHUB_CLIENT_ID`, `BOX_GITHUB_CLIENT_SECRET` | GitHub OAuth app credentials for browser sign-in. |
+| `BOX_GITLAB_CLIENT_ID`, `BOX_GITLAB_CLIENT_SECRET` | GitLab.com OAuth application credentials for browser sign-in. |
+| `BOX_EGRESS_BYTES_PER_SECOND` | Shared archive payload budget per PostgreSQL clock second across replicas. Unset or zero disables the limit. Agree a positive value with the host before launch. |
 | `BOX_S3_PREFIX`, `BOX_S3_REGION` | Optional object prefix and S3 region. |
+
+### Enable administration
+
+Register the callbacks `/auth/github/callback` and `/auth/gitlab/callback`
+at the exact HTTPS origin in `BOX_PUBLIC_ORIGIN`. Configure the credentials
+in the runtime secret. Sign in at `/account` and verify the provider ID
+before adding it to `BOX_ADMIN_IDS`. Restart all replicas after changing
+the administrator list. To recover access, an operator can update that list
+with a verified replacement account and roll the deployment.
+
+At `/admin`, grant a signed-in account access to its namespace. Test the new
+publisher token before revoking the corresponding legacy grant. Revoked
+legacy grants stay disabled across restarts. Remove retired credentials from
+the runtime configuration too. Keep the development Compose credentials
+and database out of public deployments.
+
+Back up the database and private bucket before upgrading. Stop older
+replicas before exposing protected traffic. Schema migration runs on first
+database use. Check anonymous browsing, a denied anonymous metadata request,
+authenticated download and the audit history before admitting traffic.
+Bypass shared caching for session, API, metadata and archive requests.
+Old checksum-only archive links require a metadata refresh. To roll back,
+take traffic offline first and restore a consistent database and bucket pair.
+An older binary cannot enforce the new access decisions.
+
+### Install the chart
 
 Install from the checkout:
 

@@ -19,6 +19,14 @@ starts PostgreSQL and RustFS, and creates the development bucket automatically.
 The catalogue starts empty. The app's **Docs** link opens the published site.
 [Local quickstart](docs/site/src/quickstart.md)
 
+## Accounts and administration
+
+Open **Account** to manage CLI tokens, drafts and uploads. Administrators
+can grant publisher access, revoke tokens, moderate releases and search the
+audit history at `/admin`. The local Compose example uses a development
+publisher token. Browser sign-in requires a configured OAuth application.
+[Configure sign-in, administrators and protected downloads](docs/site/src/deploy.md#enable-administration)
+
 ## Documentation
 
 [Read the published documentation](https://damacus.github.io/cinc-boxes/).

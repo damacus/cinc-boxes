@@ -57,7 +57,7 @@ test("stock Bento publishes a full-size box that stock Vagrant can download and 
   const override = join(work, "compose.json");
   const maintainer = createHash("sha256").update(token).digest("hex");
   await writeFile(override, JSON.stringify({
-    services: { registry: { environment: { BOX_NAMESPACE_MAINTAINERS: JSON.stringify({ [namespace]: maintainer }) } } },
+    services: { registry: { environment: { BOX_REQUIRE_AUTH: "true", BOX_NAMESPACE_MAINTAINERS: JSON.stringify({ [namespace]: maintainer }) } } },
   }));
   const compose = (...args) => command("docker", [
     "compose", "--project-name", `cinc-acceptance-${runId}`, "--file", "compose.yaml", "--file", override, ...args,
@@ -70,7 +70,9 @@ test("stock Bento publishes a full-size box that stock Vagrant can download and 
     assert.match(address, /^127\.0\.0\.1:\d+$/, "The disposable registry must listen on IPv4 loopback");
     const origin = `http://${address}`;
     const metadataUrl = `${origin}/api/v2/vagrant/${boxName}`;
-    assert.equal((await fetch(metadataUrl)).status, 404, "The box must be absent before publication");
+    const headers = { Authorization: `Bearer ${token}` };
+    assert.equal((await fetch(metadataUrl)).status, 401);
+    assert.equal((await fetch(metadataUrl, { headers })).status, 404, "The box must be absent before publication");
 
     const digest = await checksum(archive);
     const publish = await command("ruby", ["-Ilib", "bin/bento", "upload", metadata], {
@@ -83,7 +85,7 @@ test("stock Bento publishes a full-size box that stock Vagrant can download and 
     assert.match(publish, /Complete! Published/, "Bento must report that stock Vagrant published the box");
     assert.equal(await command("git", ["diff", "HEAD", "--exit-code", "--quiet"], { cwd: bento }), "");
 
-    const response = await fetch(metadataUrl);
+    const response = await fetch(metadataUrl, { headers });
     assert.equal(response.status, 200);
     const catalogue = await response.json();
     assert.equal(catalogue.name, boxName);
@@ -93,11 +95,11 @@ test("stock Bento publishes a full-size box that stock Vagrant can download and 
     assert.ok(variant, "The published release has the expected Variant");
     assert.equal(variant.checksum_type, "sha256");
     assert.equal(variant.checksum, digest);
-    assert.equal(variant.url, `${origin}/artifacts/${digest}.box`);
+    assert.equal(variant.url, `${origin}/artifacts/${boxName}/${version}/${provider}/${architecture}/${digest}.box`);
 
-    const downloadEnv = { ...vagrantEnv, VAGRANT_HOME: downloadHome, VAGRANT_SERVER_URL: origin };
+    const downloadEnv = { ...vagrantEnv, VAGRANT_HOME: downloadHome, VAGRANT_SERVER_URL: origin, VAGRANT_CLOUD_TOKEN: token };
     const outcome = await command("vagrant", [
-      "box", "add", metadataUrl, "--box-version", version, "--provider", provider, "--architecture", architecture,
+      "box", "add", boxName, "--box-version", version, "--provider", provider, "--architecture", architecture,
     ], { cwd: work, env: downloadEnv, timeout: 40 * 60_000 });
     assert.match(outcome, /comparing box checksum/i, "Stock Vagrant must verify the archive against the published checksum");
     assert.match(outcome, /Successfully added box/);

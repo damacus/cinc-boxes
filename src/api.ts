@@ -30,6 +30,7 @@ export const catalogueSchema = z.object({
 
 export const publishingReleaseSchema = z.extend(publishedReleaseSchema, {
   releasedAt: z.nullish(z.string()),
+  revoked: z.optional(z.boolean()),
   state: z.optional(z.enum(["draft", "publishing", "published"])),
 });
 

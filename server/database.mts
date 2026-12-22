@@ -3,8 +3,10 @@ import pg from "pg";
 import type { QueryResult } from "pg";
 import { z } from "zod/mini";
 
-const schema = await readFile(new URL("schema.sql", import.meta.url), "utf8");
-const schemaVersion = 3;
+const schema = (await Promise.all(["schema.sql", "identity.sql", "delivery.sql"].map(
+  file => readFile(new URL(file, import.meta.url), "utf8"),
+))).join("\n");
+const schemaVersion = 4;
 const { Pool } = pg;
 
 export interface DatabaseClient {
@@ -63,7 +65,7 @@ const catalogueQuery = `
     CROSS JOIN LATERAL (
       SELECT release.version, release.notes, release.released_at
       FROM releases AS release
-      WHERE release.box_name = box.name AND release.status = 'published'
+      WHERE release.box_name = box.name AND release.status = 'published' AND release.revoked_at IS NULL
         AND EXISTS (
           SELECT 1
           FROM variants AS variant
@@ -125,7 +127,7 @@ const boxQuery = `
     WHERE variant.box_name = release.box_name AND variant.version = release.version
       AND (NOT variant.pending_publication OR release.version = $2)
   ) AS variants
-  WHERE box.name = $1 AND (
+  WHERE box.name = $1 AND ($3::boolean OR release.revoked_at IS NULL) AND (
     release.status = 'published' OR (release.status = 'publishing' AND release.version = $2)
   )
   ORDER BY release.released_at DESC NULLS LAST, string_to_array(release.version, '.')::integer[] DESC
@@ -232,11 +234,13 @@ export async function openDatabase(connectionString: string | undefined) {
         limit: selectedLimit,
       };
     },
-    async getBox(name: string, { client, includingPublishing = null }: {
+    async getBox(name: string, { client, includingPublishing = null, includeRevoked = false }: {
       client?: DatabaseClient;
       includingPublishing?: string | null;
+      includeRevoked?: boolean;
     } = {}): Promise<RegistryBox | undefined> {
-      const { rows } = await (client?.query(boxQuery, [name, includingPublishing]) ?? query(boxQuery, [name, includingPublishing]));
+      const params = [name, includingPublishing, includeRevoked];
+      const { rows } = await (client?.query(boxQuery, params) ?? query(boxQuery, params));
       const versions = rows.map(row => boxRowSchema.parse(row));
       const [box] = versions;
       if (!box) return undefined;

@@ -8,6 +8,7 @@ services:
         condition: service_started
     command: ["sh", "-ec", "node /app/bootstrap-local.mts && exec node server/index.mjs"]
     environment:
+      BOX_REQUIRE_AUTH: "${BOX_REQUIRE_AUTH:-false}"
       DATABASE_URL: postgresql://cinc_boxes:cinc-boxes-local@postgres:5432/cinc_boxes
       BOX_S3_ENDPOINT: http://rustfs:9000
       BOX_S3_BUCKET: cinc-boxes

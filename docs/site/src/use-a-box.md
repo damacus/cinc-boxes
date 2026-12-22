@@ -11,6 +11,15 @@ version and variant explicit in your project.
 
 ## Vagrant
 
+For a protected registry, first set `VAGRANT_SERVER_URL` to the registry
+origin in a dedicated shell. Use a separate `VAGRANT_HOME` when switching
+registries. Sign in under **Account** and create a download token. Supply
+it through your secret manager as `VAGRANT_CLOUD_TOKEN`. Alternatively,
+run `vagrant cloud auth login` with the provider ID and the five-minute
+single-use code from your account. Use the code in the password prompt.
+Logging out of Vagrant clears the local credential. Revoke the token in
+your account to disable it at the registry.
+
 For a named install from an independent registry, set `VAGRANT_SERVER_URL` to
 its base URL. This example assumes you published `local/ubuntu-24.04` yourself.
 

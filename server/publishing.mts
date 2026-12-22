@@ -1,3 +1,4 @@
+import { checkOrigin, sessionDigest } from "./identity.mts";
 import { createHash, randomUUID } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import { z } from "zod/mini";
@@ -71,16 +72,23 @@ async function* archiveChunks(request: IncomingMessage) {
 
 function bearerDigest(request: IncomingMessage) {
   const match = /^Bearer (\S{1,512})$/.exec(request.headers.authorization || "");
-  if (!match) problem(401, "Enter a publishing token.");
+  if (!match || match[1].startsWith("session_")) problem(401, "Enter a publishing token.");
   return createHash("sha256").update(match[1]).digest("hex");
+}
+
+async function recordTokenUse(client: DatabaseClient, digest: string) {
+  await client.query(`UPDATE cli_tokens SET last_used_at=clock_timestamp()
+    WHERE token_sha256=$1 AND revoked_at IS NULL
+    AND (last_used_at IS NULL OR last_used_at < now() - interval '1 minute')`, [digest]);
 }
 
 async function authorised(client: DatabaseClient, namespace: string, digest: string) {
   const result = await client.query(
-    "SELECT 1 FROM namespace_maintainers WHERE namespace = $1 AND token_sha256 = $2 AND verified_at IS NOT NULL",
+    "SELECT 1 FROM publisher_access WHERE namespace = $1 AND token_sha256 = $2 AND verified_at IS NOT NULL",
     [namespace, digest],
   );
   if (!result.rowCount) problem(403, "A verified maintainer of this namespace must perform this action.");
+  await recordTokenUse(client, digest);
 }
 
 export async function provisionMaintainers(database: Database, config: string | undefined) {
@@ -107,12 +115,13 @@ function versionState(row: ReleaseRow, artifacts: PublishingArtifact[] = []) {
     notes: row.notes,
     createdAt: row.created_at,
     state: row.status,
+    ...(row.revoked_at && { revoked: true }),
     releasedAt: row.status === "published" ? row.released_at : undefined,
     artifacts,
   };
 }
 
-export function publishing({ database, storage, tar }: { database: DatabaseProvider; storage: ObjectStore; tar: string }) {
+export function publishing({ database, storage, tar, origin }: { origin?: string; database: DatabaseProvider; storage: ObjectStore; tar: string }) {
   let streamingUploads = 0;
 
   function reserveUpload() {
@@ -122,16 +131,17 @@ export function publishing({ database, storage, tar }: { database: DatabaseProvi
   }
 
   async function list(db: DatabaseClient, digest: string, { namespace = null, name = null }: { namespace?: string | null; name?: string | null } = {}) {
-    const verified = await db.query("SELECT 1 FROM namespace_maintainers WHERE token_sha256=$1 AND verified_at IS NOT NULL LIMIT 1", [digest]);
+    const verified = await db.query("SELECT 1 FROM publisher_access WHERE token_sha256=$1 AND verified_at IS NOT NULL LIMIT 1", [digest]);
     if (!verified.rowCount) problem(403, "Enter a verified namespace publishing token.");
+    await recordTokenUse(db, digest);
     const { rows } = await db.query(`
-      SELECT b.name, b.description, b.created_at AS box_created_at, r.version, r.notes, r.status, r.released_at, r.created_at,
+      SELECT b.name, b.description, b.created_at AS box_created_at, r.version, r.notes, r.status, r.revoked_at, r.released_at, r.created_at,
         COALESCE((SELECT json_agg(json_build_object(
           'provider', v.provider, 'architecture', v.architecture, 'sha256', v.sha256, 'bytes', a.bytes, 'createdAt', v.created_at
         ) ORDER BY v.provider, v.architecture)
         FROM variants v JOIN artifacts a USING (sha256)
         WHERE v.box_name=b.name AND v.version=r.version), '[]') AS artifacts
-      FROM boxes b JOIN namespace_maintainers m ON m.namespace=b.namespace
+      FROM boxes b JOIN publisher_access m ON m.namespace=b.namespace
       LEFT JOIN releases r ON r.box_name=b.name
       WHERE m.token_sha256=$1 AND m.verified_at IS NOT NULL
         AND ($2::text IS NULL OR b.namespace=$2) AND ($3::text IS NULL OR b.name=$3)
@@ -152,6 +162,7 @@ export function publishing({ database, storage, tar }: { database: DatabaseProvi
   async function releaseRow(client: DatabaseClient, name: string, version: string | null) {
     const { rows } = await client.query("SELECT * FROM releases WHERE box_name=$1 AND version=$2 FOR UPDATE", [name, version]);
     if (!rows[0]) problem(404, "Version not found.");
+    if (rows[0].revoked_at) problem(409, "Restore this release before changing it.");
     return releaseRowSchema.parse(rows[0]);
   }
 
@@ -309,6 +320,7 @@ export function publishing({ database, storage, tar }: { database: DatabaseProvi
         await storage.promote(session.staging_key, target);
         const stored = await storage.stat(target);
         if (!stored || stored.bytes !== verified.bytes) problem(503, "The verified archive is not yet readable.");
+        await authorised(client, namespaceOf(session.box_name), digest);
         await client.query("INSERT INTO artifacts (sha256,bytes) VALUES ($1,$2) ON CONFLICT DO NOTHING", [verified.sha256, verified.bytes]);
         await client.query(`INSERT INTO variants
           (box_name,version,provider,architecture,sha256,checksum_origin,source_url,attestation,pending_publication)
@@ -354,7 +366,7 @@ export function publishing({ database, storage, tar }: { database: DatabaseProvi
       await client.query("SELECT revision FROM publication_state WHERE id=1 FOR UPDATE");
       const { rows: [box] } = await client.query("SELECT metadata_dirty FROM boxes WHERE name=$1 FOR UPDATE", [name]);
       if (!box || !z.boolean().parse(box.metadata_dirty)) return;
-      const candidate = await db.getBox(name, { client });
+      const candidate = await db.getBox(name, { client, includeRevoked: true });
       if (candidate) await writeSnapshot(client, candidate);
       else await client.query("UPDATE boxes SET metadata_dirty=false WHERE name=$1", [name]);
     });
@@ -381,7 +393,7 @@ export function publishing({ database, storage, tar }: { database: DatabaseProvi
         const pending = await client.query("SELECT 1 FROM variants WHERE box_name=$1 AND version=$2 AND pending_publication LIMIT 1", [name, version]);
         if (!pending.rowCount) return versionState(release);
       } else if (release.status !== "publishing") problem(409, "This release has no publication request.");
-      const candidate = await db.getBox(name, { client, includingPublishing: version });
+      const candidate = await db.getBox(name, { client, includingPublishing: version, includeRevoked: true });
       const pending = candidate?.versions.find(item => item.version === version);
       if (!candidate || !pending?.artifacts.length) problem(409, "Upload and verify at least one variant before publishing.");
       for (const artifact of pending.artifacts) {
@@ -418,9 +430,11 @@ export function publishing({ database, storage, tar }: { database: DatabaseProvi
 
   async function maintenance() {
     const db = await database();
+    await db.query("DELETE FROM web_sessions WHERE expires_at <= now()");
+    await db.query("DELETE FROM cli_codes WHERE expires_at <= now()");
     await db.query("DELETE FROM vagrant_upload_grants WHERE expires_at <= now()");
     const pending = await db.query(`SELECT r.box_name,r.version FROM releases r WHERE status='publishing'
-      OR (status='published' AND EXISTS (SELECT 1 FROM variants v WHERE v.box_name=r.box_name AND v.version=r.version
+      OR (status='published' AND revoked_at IS NULL AND EXISTS (SELECT 1 FROM variants v WHERE v.box_name=r.box_name AND v.version=r.version
         AND v.pending_publication)) ORDER BY released_at LIMIT 10`);
     for (const row of pending.rows) {
       try {
@@ -495,7 +509,9 @@ export function publishing({ database, storage, tar }: { database: DatabaseProvi
   }
 
   async function route(request: IncomingMessage, url: URL, readJson: ReadJson, allowArchive: AllowArchive) {
-    const digest = bearerDigest(request);
+    const session = request.headers.authorization === undefined ? sessionDigest(request) : null;
+    if (session && request.method !== "GET") checkOrigin(request, origin ?? `http://${request.headers.host}`);
+    const digest = session ?? bearerDigest(request);
     const db = await database();
     const { pathname, searchParams } = url;
     const name = searchParams.get("box");

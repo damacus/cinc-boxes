@@ -51,7 +51,7 @@ function boxResponse(box: PublishingBox, declared: ProviderRow[]) {
   return {
     username, name, tag: box.name, private: false, created_at: box.createdAt,
     short_description: box.description, description: box.description,
-    versions: box.versions.map(version => {
+    versions: box.versions.filter(version => !version.revoked).map(version => {
       const providers = new Map(declared.filter(row => row.box_name === box.name && row.version === version.version)
         .map(row => [`${row.provider}/${row.architecture}`,
           providerResponse(row.provider, row.architecture, row.expected_sha256, row.default_architecture, row.created_at)]));
@@ -126,7 +126,11 @@ export function vagrantPublishing({
 
     const digest = bearerDigest(request);
     if (resource === "authenticate" && method === "GET") {
-      const { rows: [maintainer] } = await db.query(`SELECT namespace FROM namespace_maintainers
+      const { rows: [account] } = await db.query(`UPDATE cli_tokens SET last_used_at=now()
+        FROM accounts WHERE accounts.id=cli_tokens.user_id AND revoked_at IS NULL
+        AND token_sha256=$1 RETURNING accounts.login`, [digest]);
+      if (account) return success({ user: { username: z.string().parse(account.login) } });
+      const { rows: [maintainer] } = await db.query(`SELECT namespace FROM publisher_access
         WHERE token_sha256=$1 AND verified_at IS NOT NULL ORDER BY namespace LIMIT 1`, [digest]);
       if (!maintainer) problem(403, "Enter a verified namespace publishing token.");
       return success({ user: { username: z.string().parse(maintainer.namespace) } });
@@ -157,6 +161,7 @@ export function vagrantPublishing({
         if (description !== undefined) {
           if (typeof description !== "string" || !description.trim() || description.length > 250) problem(400, "Enter a description of up to 250 characters.");
           await editMetadata(db, name, async client => {
+            await authorised(client, namespace, digest);
             await client.query("UPDATE boxes SET description=$2 WHERE name=$1", [name, description.trim()]);
             return { value: undefined, refresh: true };
           });
@@ -186,6 +191,8 @@ export function vagrantPublishing({
       const { description } = await resourcePayload(request, readJson, "version");
       if (description !== undefined && (typeof description !== "string" || description.length > 2000)) problem(400, "Release notes must be at most 2,000 characters.");
       const release = await editMetadata(db, name, async client => {
+        await releaseRow(client, name, version);
+        await authorised(client, namespace, digest);
         const { rows: [row] } = await client.query(`UPDATE releases SET notes=COALESCE($3,notes)
           WHERE box_name=$1 AND version=$2 RETURNING *`, [name, version, description?.trim()]);
         if (!row) problem(404, "Version not found.");
@@ -209,6 +216,7 @@ export function vagrantPublishing({
       if (defaultArchitecture !== null && typeof defaultArchitecture !== "boolean") problem(400, "Choose whether this is the default architecture.");
       const declared = await editMetadata(db, name, async client => {
         const release = await releaseRow(client, name, version);
+        await authorised(client, namespace, digest);
         const { rows: [existing] } = await client.query(`SELECT sha256, pending_publication FROM variants
           WHERE box_name=$1 AND version=$2 AND provider=$3 AND architecture=$4`, [name, version, providerKey, arch]);
         const verified = existing ? verifiedVariantRow.parse(existing) : undefined;
