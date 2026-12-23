@@ -1,14 +1,13 @@
+import { compose, composeEnv, project, startServices, createBucket } from "./disposable.mts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createReadStream } from "node:fs";
 import { mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
-import { setTimeout as delay } from "node:timers/promises";
-import { CreateBucketCommand, S3Client } from "@aws-sdk/client-s3";
 import { z } from "zod";
 import { openDatabase } from "../server/database.mts";
 import { createRegistry } from "../server/index.mts";
@@ -34,24 +33,6 @@ async function measure(body: Readable) {
     hash.update(chunk);
   }
   return { sha256: hash.digest("hex"), bytes };
-}
-
-const project = "restore-" + randomUUID();
-const composeEnv = {
-  ...process.env,
-  DRILL_DATABASE_PASSWORD: randomBytes(24).toString("hex"),
-  DRILL_ACCESS_KEY: randomBytes(10).toString("hex"),
-  DRILL_SECRET_KEY: randomBytes(24).toString("hex"),
-};
-function compose(...args: string[]) {
-  return execFileSync("docker", ["compose", "-p", project, "-f", "scripts/restore.yaml", ...args],
-    { env:composeEnv, encoding: "utf8" }).trim();
-}
-
-function endpoint(service: string, port: string) {
-  const address = compose("port", service, port);
-  assert.match(address, /^127\.0\.0\.1:\d+$/);
-  return address;
 }
 
 async function transfer(file: string, dump: boolean) {
@@ -114,23 +95,7 @@ export async function readCheckpoint(directory: string) {
 }
 
 async function restoreObjects(directory: string, env: NodeJS.ProcessEnv, data: Checkpoint) {
-  const client = new S3Client({
-    endpoint: env.BOX_S3_ENDPOINT, region: "us-east-1", forcePathStyle: true,
-    credentials: { accessKeyId: String(env.AWS_ACCESS_KEY_ID), secretAccessKey: String(env.AWS_SECRET_ACCESS_KEY) },
-  });
-  try {
-    for (let attempt = 1; ; attempt++) {
-      try {
-        await client.send(new CreateBucketCommand({ Bucket: env.BOX_S3_BUCKET }));
-        break;
-      } catch (error) {
-        if (attempt >= 10) throw error;
-        await delay(1000);
-      }
-    }
-  } finally {
-    client.destroy();
-  }
+  await createBucket(env);
   const store = createObjectStore(env);
   try {
     for (const [key, expected] of Object.entries(data.objects)) {
@@ -227,13 +192,7 @@ async function verify(env: NodeJS.ProcessEnv, data: Checkpoint) {
 async function drill(input?: string) {
   const directory = input ?? await mkdtemp(join(tmpdir(),"restore-"));
   try {
-    compose("up","-d","--wait");
-    const connection = "postgresql://cinc_boxes:"+composeEnv.DRILL_DATABASE_PASSWORD+"@" + endpoint("postgres","5432");
-    const env = {
-      DATABASE_URL: connection + "/cinc_boxes", BOX_REQUIRE_AUTH: "true",
-      BOX_S3_ENDPOINT: "http://" + endpoint("rustfs","9000"), BOX_S3_BUCKET: "restore",
-      AWS_ACCESS_KEY_ID: composeEnv.DRILL_ACCESS_KEY, AWS_SECRET_ACCESS_KEY: composeEnv.DRILL_SECRET_KEY,
-    };
+    const {env,connection}=startServices();
     if (!input) await fixture(directory,connection);
     const start = performance.now();
     const data = await readCheckpoint(directory);
