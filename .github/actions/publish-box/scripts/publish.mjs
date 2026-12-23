@@ -15,6 +15,18 @@ export async function publish(env, send = fetch) {
       !(origin.protocol === "https:" || (origin.protocol === "http:" && origin.hostname === "127.0.0.1"))) {
     throw new Error("Use an HTTPS registry origin.");
   }
+  let attestation;
+  if (env.PUBLIC_BUILD === "true") {
+    const {GITHUB_SERVER_URL:server,GITHUB_REPOSITORY:repo,GITHUB_SHA:commit,GITHUB_RUN_ID:run,ATTESTATION_URL:link} = env;
+    if (!/^https:\/\/[a-zA-Z0-9.-]+$/.test(server ?? "") || !/^[\w.-]+\/[\w.-]+$/.test(repo ?? "") ||
+        !/^[0-9a-f]{40,64}$/.test(commit ?? "") || !/^\d+$/.test(run ?? "")) throw new Error("Invalid public GitHub build context.");
+    if (link) {
+      const url = new URL(link);
+      if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash) throw new Error("Use a public HTTPS attestation link without query parameters.");
+    }
+    const source = server+"/"+repo;
+    attestation = {publicBuild:{source,commit:source+"/commit/"+commit,run:source+"/actions/runs/"+run,attestation:link || undefined}};
+  } else if (env.ATTESTATION_URL) throw new Error("Set public-build to true before sharing an attestation URL.");
   const params = new URLSearchParams({box:BOX,version:VERSION});
   async function request(path, body) {
     const part = Buffer.isBuffer(body);
@@ -34,7 +46,7 @@ export async function publish(env, send = fetch) {
     for await (const chunk of file.createReadStream({autoClose:false})) hash.update(chunk);
     if (hash.digest("hex") !== SHA256) throw new Error("Archive checksum mismatch.");
     console.log("Uploading", BOX, VERSION, "on",process.platform,process.arch);
-    const session = await request("uploads?"+params,{provider:PROVIDER,architecture:ARCHITECTURE,bytes:size,sha256:SHA256});
+    const session = await request("uploads?"+params,{provider:PROVIDER,architecture:ARCHITECTURE,bytes:size,sha256:SHA256,attestation});
     let verified = session;
     if (session.state !== "completed") {
       if (!["open","completing"].includes(session.state) || !/^[a-f0-9-]{36}$/.test(session.id)) {

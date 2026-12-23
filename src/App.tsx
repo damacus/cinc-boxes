@@ -293,6 +293,9 @@ function Details({ box, home }: { box: PublishedBox; home: string }) {
     <a className="back" href={home}><ArrowLeft size={18} /> Discover boxes</a>
     <h1>{box.name}</h1>
     <p className="lede">{box.description}</p>
+    {!box.example && <p className="muted">{box.support
+      ? <><a href={box.support.source} rel="noreferrer">{box.support.policy}</a> through {box.support.minimum ? "at least " : ""}{box.support.until}</>
+      : "Guest support deadline unknown."}</p>}
     <div className="box-actions">
       <WatchButton list={list} box={box} />
       {!box.example && <Feeds name={box.name} />}
@@ -317,7 +320,22 @@ function Details({ box, home }: { box: PublishedBox; home: string }) {
             {artifact.sha256 && <details><summary>SHA-256 and provenance</summary>
               <p>Released {formatDate(release.releasedAt)}{artifact.bytes ? " · " + artifact.bytes.toLocaleString() + " bytes" : ""}</p>
               {artifact.checksumOrigin && <p>Publisher-reported checksum source · {artifact.checksumOrigin}</p>}
-              <code>{artifact.sha256}</code></details>}
+              <code>{artifact.sha256}</code>
+              <p role={artifact.integrity?.ok === false ? "alert" : undefined}>{artifact.integrity
+                ? (artifact.integrity.ok ? "Archive integrity check passed" : "Archive integrity check failed") + " · " + formatDate(artifact.integrity.checkedAt)
+                : "No registry integrity recheck recorded."}</p>
+              {artifact.declared && <>
+                <h3>Publisher declarations</h3>
+                <p>The registry checks archive bytes. It has not verified the build identity or signature.</p>
+                <div className="box-actions">{Object.entries({source:"Source",commit:"Commit",run:"Build run",attestation:"Attestation"}).map(([key,label])=>{
+                  const link = artifact.declared?.[key as keyof typeof artifact.declared];
+                  return link?.startsWith("https://") && <a key={key} href={link} rel="noreferrer">{label}</a>;
+                })}</div>
+                {artifact.declared.manifest && <p>OCI manifest <code>{artifact.declared.manifest}</code></p>}
+                {artifact.declared.bundleSha256 && <p>Attestation SHA-256 <code>{artifact.declared.bundleSha256}</code></p>}
+                {artifact.declared.signerFingerprint && <p>Signer fingerprint <code>{artifact.declared.signerFingerprint}</code></p>}
+              </>}
+            </details>}
           </article>}
         </div>
       </section>

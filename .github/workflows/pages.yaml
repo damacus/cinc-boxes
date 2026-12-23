@@ -2,7 +2,7 @@ name: Documentation site
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, 'feat/**']
     paths:
       - docs/**
       - .github/workflows/pages.yaml

@@ -6,6 +6,10 @@ Kitchen, and publish original `.box` files under a verified namespace.
 
 ![Cinc Boxes demo catalogue showing search, provider and architecture filters, and example Bento releases.](docs/site/src/assets/catalogue.png)
 
+See the [developer tooling guide](docs/site/src/tooling.md) for
+[diagnostics and lockfiles](docs/box-cli.md), [Renovate](examples/renovate),
+freshness reports, build evidence and [private mirrors](docs/mirror.md).
+
 ## Run locally
 
 From this checkout, run:

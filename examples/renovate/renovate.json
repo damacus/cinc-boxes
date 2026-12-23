@@ -1,0 +1,21 @@
+{
+  "customManagers": [
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/(^|/)Vagrantfile$/"
+      ],
+      "matchStrings": [
+        "config\\.vm\\.box\\s*=\\s*\"(?<depName>[a-z0-9][a-z0-9._-]{0,79}/[a-z0-9][a-z0-9._-]{0,79})\"\\s+(?:config\\.vm\\.box_url\\s*=\\s*\"[^\"\\r\\n]+\"\\s+)?config\\.vm\\.box_version\\s*=\\s*\"(?<currentValue>\\d+\\.\\d+\\.\\d+)\""
+      ],
+      "datasourceTemplate": "custom.cinc",
+      "versioningTemplate": "semver-coerced"
+    }
+  ],
+  "customDatasources": {
+    "cinc": {
+      "defaultRegistryUrlTemplate": "https://boxes.example.org/api/v1/catalogue/{{packageName}}?provider=parallels&architecture=arm64",
+      "format": "json"
+    }
+  }
+}

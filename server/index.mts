@@ -7,6 +7,7 @@ import { extname, join, resolve } from "node:path";
 import { z } from "zod/mini";
 import { pipeline } from "node:stream/promises";
 import { architectures, providers } from "../src/catalog.ts";
+import { addEvidence, catalogueFeed } from "./tooling.mts";
 import { releasesFeed, trending } from "./discovery.mts";
 import { publishedDocs } from "../src/docs.ts";
 import { authorisedRead, checkArchive, egressLimit, moderate, scopePaths } from "./delivery.mts";
@@ -177,6 +178,7 @@ export function createRegistry(env = process.env, {
   const tar = env.BOX_TAR || (process.platform === "darwin" ? "/usr/bin/tar" : "bsdtar");
   const metadata = new RegExp(`^/(?:api/v1/box|api/v2/vagrant)/(${boxName})$`);
   const explicitMetadata = new RegExp(`^/metadata/(${boxName})\\.json$`);
+  const feedBox = new RegExp(`^/api/v1/catalogue/(${boxName})$`);
   const directBox = new RegExp(`^/api/catalogue/(${boxName})$`);
   let dbPromise: Promise<Database> | undefined;
 
@@ -252,7 +254,8 @@ export function createRegistry(env = process.env, {
     }
 
     const nativeMetadata = metadata.exec(pathname) || explicitMetadata.exec(pathname);
-    const box = nativeMetadata || directBox.exec(pathname);
+    const feed = feedBox.exec(pathname);
+    const box = nativeMetadata || feed || directBox.exec(pathname);
     if (box) {
       const published = await authorisedRead(database, request, !!nativeMetadata && protectedDownloads, async db => {
         const stored = await storage.readJson(metadataKey(box[1]));
@@ -276,8 +279,10 @@ export function createRegistry(env = process.env, {
           return item.artifacts.length > 0;
         });
         if (!snapshot.versions.length) problem(404, "Box not found.");
+        if (!nativeMetadata) await addEvidence(db, snapshot);
         return scopePaths({ ...snapshot, lifecycle: current.lifecycle, replacement: current.replacement });
       });
+      if (feed) return json(response,200,catalogueFeed(published,url.searchParams));
       return json(response, 200, nativeMetadata ? boxMetadata(published, origin) : published);
     }
     const scoped = scopedArtifact.exec(pathname);
