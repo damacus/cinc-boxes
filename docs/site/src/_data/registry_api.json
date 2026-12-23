@@ -3463,6 +3463,660 @@
           }
         }
       }
+    },
+    "/feeds/releases.rss": {
+      "get": {
+        "operationId": "get_feeds_releases_rss",
+        "tags": [
+          "Catalogue"
+        ],
+        "summary": "Read the latest 50 published releases as RSS",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/rss+xml": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed"
+          }
+        },
+        "x-access": "Public",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "box",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/feeds/releases.atom": {
+      "get": {
+        "operationId": "get_feeds_releases_atom",
+        "tags": [
+          "Catalogue"
+        ],
+        "summary": "Read the latest 50 published releases as ATOM",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/atom+xml": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed"
+          }
+        },
+        "x-access": "Public",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "box",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/trending": {
+      "get": {
+        "operationId": "get_api_trending",
+        "tags": [
+          "Catalogue"
+        ],
+        "summary": "Rank full downloads over seven UTC days",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "boxes": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string"
+                          },
+                          "downloads": {
+                            "type": "number"
+                          },
+                          "recent": {
+                            "type": "number"
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "downloads",
+                          "recent"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "boxes"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed"
+          }
+        },
+        "x-access": "Public"
+      }
+    },
+    "/api/publish/namespace": {
+      "get": {
+        "operationId": "get_api_publish_namespace",
+        "tags": [
+          "Publishing"
+        ],
+        "summary": "Read variant totals, draft readiness and recent webhook deliveries",
+        "security": [
+          {
+            "Token": []
+          },
+          {
+            "Session": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "events": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "subscribed": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "variants": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string"
+                          },
+                          "version": {
+                            "type": "string"
+                          },
+                          "provider": {
+                            "type": "string"
+                          },
+                          "architecture": {
+                            "type": "string"
+                          },
+                          "storage": {
+                            "type": "number"
+                          },
+                          "downloads": {
+                            "type": "number"
+                          },
+                          "transferred": {
+                            "type": "number"
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "version",
+                          "provider",
+                          "architecture",
+                          "storage",
+                          "downloads",
+                          "transferred"
+                        ]
+                      }
+                    },
+                    "releases": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string"
+                          },
+                          "version": {
+                            "type": "string"
+                          },
+                          "uploads": {
+                            "type": "number"
+                          },
+                          "scheduledAt": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "failure": {
+                            "type": "string",
+                            "nullable": true
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "version",
+                          "uploads",
+                          "scheduledAt",
+                          "failure"
+                        ]
+                      }
+                    },
+                    "history": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "attempt": {
+                            "type": "number"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "version": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "event": {
+                            "type": "string"
+                          },
+                          "attemptedAt": {
+                            "type": "string"
+                          },
+                          "delivered": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "attempt",
+                          "name",
+                          "version",
+                          "event",
+                          "attemptedAt",
+                          "delivered"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "events",
+                    "subscribed",
+                    "variants",
+                    "releases",
+                    "history"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed"
+          }
+        },
+        "x-access": "Publisher",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "post": {
+        "operationId": "post_api_publish_namespace",
+        "tags": [
+          "Publishing"
+        ],
+        "summary": "Choose events for the configured receiver",
+        "security": [
+          {
+            "Token": []
+          },
+          {
+            "Session": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "events": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "subscribed": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "variants": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string"
+                          },
+                          "version": {
+                            "type": "string"
+                          },
+                          "provider": {
+                            "type": "string"
+                          },
+                          "architecture": {
+                            "type": "string"
+                          },
+                          "storage": {
+                            "type": "number"
+                          },
+                          "downloads": {
+                            "type": "number"
+                          },
+                          "transferred": {
+                            "type": "number"
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "version",
+                          "provider",
+                          "architecture",
+                          "storage",
+                          "downloads",
+                          "transferred"
+                        ]
+                      }
+                    },
+                    "releases": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string"
+                          },
+                          "version": {
+                            "type": "string"
+                          },
+                          "uploads": {
+                            "type": "number"
+                          },
+                          "scheduledAt": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "failure": {
+                            "type": "string",
+                            "nullable": true
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "version",
+                          "uploads",
+                          "scheduledAt",
+                          "failure"
+                        ]
+                      }
+                    },
+                    "history": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "attempt": {
+                            "type": "number"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "version": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "event": {
+                            "type": "string"
+                          },
+                          "attemptedAt": {
+                            "type": "string"
+                          },
+                          "delivered": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "attempt",
+                          "name",
+                          "version",
+                          "event",
+                          "attemptedAt",
+                          "delivered"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "events",
+                    "subscribed",
+                    "variants",
+                    "releases",
+                    "history"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed"
+          }
+        },
+        "x-access": "Publisher",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "events": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "release.published",
+                        "release.revoked",
+                        "release.restored",
+                        "box.active",
+                        "box.deprecated",
+                        "box.retired"
+                      ]
+                    }
+                  }
+                },
+                "required": [
+                  "events"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/publish/description": {
+      "post": {
+        "operationId": "post_api_publish_description",
+        "tags": [
+          "Publishing"
+        ],
+        "summary": "Update one box description if the previous text still matches",
+        "security": [
+          {
+            "Token": []
+          },
+          {
+            "Session": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "updated": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "updated"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed"
+          }
+        },
+        "x-access": "Publisher",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "box",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "previous": {
+                    "type": "string"
+                  },
+                  "description": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 250
+                  }
+                },
+                "required": [
+                  "previous",
+                  "description"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/publish/schedule": {
+      "post": {
+        "operationId": "post_api_publish_schedule",
+        "tags": [
+          "Publishing"
+        ],
+        "summary": "Schedule a draft or cancel with a null time",
+        "security": [
+          {
+            "Token": []
+          },
+          {
+            "Session": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "at": {
+                      "type": "string",
+                      "format": "date-time",
+                      "nullable": true
+                    }
+                  },
+                  "required": [
+                    "at"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed"
+          }
+        },
+        "x-access": "Publisher",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "box",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "at": {
+                    "type": "string",
+                    "format": "date-time",
+                    "nullable": true
+                  }
+                },
+                "required": [
+                  "at"
+                ]
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {

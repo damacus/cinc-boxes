@@ -7,6 +7,7 @@ import { extname, join, resolve } from "node:path";
 import { z } from "zod/mini";
 import { pipeline } from "node:stream/promises";
 import { architectures, providers } from "../src/catalog.ts";
+import { releasesFeed, trending } from "./discovery.mts";
 import { publishedDocs } from "../src/docs.ts";
 import { authorisedRead, checkArchive, egressLimit, moderate, scopePaths } from "./delivery.mts";
 import { createMetrics } from "./performance.mts";
@@ -236,6 +237,14 @@ export function createRegistry(env = process.env, {
     }
     if (!["GET", "HEAD"].includes(request.method ?? "")) problem(405, "Method not allowed.");
     if (pathname === "/health") return json(response, 200, { ok: true });
+    if (pathname === "/api/trending") return json(response, 200, await trending(await database()));
+    if (pathname === "/feeds/releases.atom" || pathname === "/feeds/releases.rss") {
+      const atom = pathname.endsWith(".atom");
+      const xml = await releasesFeed(await database(), origin, atom, url.searchParams.get("box"));
+      response.writeHead(200, {"Content-Type": "application/" + (atom ? "atom" : "rss") + "+xml; charset=utf-8"});
+      response.end(request.method === "HEAD" ? undefined : xml);
+      return;
+    }
     if (pathname === "/api/catalogue") {
       const page = await (await database()).catalogue(catalogueQuery(url.searchParams));
       page.boxes.forEach(scopePaths);

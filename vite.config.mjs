@@ -12,7 +12,7 @@ export default defineConfig({
     host: "0.0.0.0",
     allowedHosts: ["terminal.local"],
     proxy: Object.fromEntries(
-      ["/auth", "/api", "/metadata", "/artifacts"].map(path => [path, process.env.BOX_API_TARGET || "http://127.0.0.1:4174"]),
+      ["/auth", "/api", "/feeds", "/metadata", "/artifacts"].map(path => [path, process.env.BOX_API_TARGET || "http://127.0.0.1:4174"]),
     ),
     warmup: {
       clientFiles: ["./src/main.tsx"],

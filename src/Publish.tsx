@@ -1,13 +1,15 @@
 import React, { useState } from "react";
-import { ArrowLeft, Upload } from "lucide-react";
-import { architectures, boxPath, providers } from "./catalog.ts";
+import { ArrowLeft } from "lucide-react";
+import { boxPath, providers } from "./catalog.ts";
 
 import { decodeResponse, publishingBoxSchema, publishingBoxesSchema, publishingReleaseSchema } from "./api.ts";
 import type { PublishingBox, PublishingRelease } from "./api.ts";
-import type { UploadProgress } from "./publisher.ts";
+import { Draft } from "./Draft.tsx";
+import { Analytics, Webhooks, Descriptions, useReport } from "./NamespaceTools.tsx";
+import "./publisher.css";
 import { useResource } from "./account-api.ts";
 import { LoadState } from "./Account.tsx";
-import { publishRequest, uploadArchive } from "./publisher.ts";
+import { publishRequest } from "./publisher.ts";
 
 function releaseState(version: PublishingRelease) {
   if (version.revoked) return "revoked";
@@ -40,7 +42,12 @@ function Publisher({ initial }: { initial: PublishingBox[] | null }) {
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
-  const [progress, setProgress] = useState<string | null>(null);
+  const [view, setView] = useState("Releases");
+  const [scope, setScope] = useState("");
+  const namespaces = [...new Set(boxes?.map(entry => entry.name.split("/")[0]))];
+  const namespace = (view === "Releases" ? "" : scope) || (name.split("/")[0] || namespaces.find(item => item === query.get("namespace")) || namespaces.at(0));
+  const report = useReport(token, namespace, boxes);
+  const targets = namespace ? boxes?.filter(entry => entry.name.startsWith(namespace + "/")) ?? [] : [];
   const box = boxes?.find(entry => entry.name === name);
   const version = box?.versions.find(entry => entry.version === number);
   const state = version && releaseState(version);
@@ -57,12 +64,26 @@ function Publisher({ initial }: { initial: PublishingBox[] | null }) {
       setError(failure instanceof Error ? failure.message : "Publishing request failed. Try again.");
     } finally {
       setBusy(false);
-      setProgress(null);
     }
   }
 
   async function refresh() {
     setBoxes(decodeResponse(publishingBoxesSchema, await publishRequest(token), invalidResponse));
+  }
+
+  const controls = { act, busy, token, refresh };
+  function publish() {
+    act(async () => {
+      let release: PublishingRelease;
+      try {
+        release = decodeResponse(publishingReleaseSchema, await publishRequest(token, "POST", "release", params), invalidResponse);
+      } catch (failure) {
+        await refresh().catch(() => {});
+        throw failure;
+      }
+      await refresh();
+      return releaseState(release) === "published" ? "Version published to the catalogue." : "Publication is in progress.";
+    });
   }
 
   return <section className="interior publishing">
@@ -76,7 +97,20 @@ function Publisher({ initial }: { initial: PublishingBox[] | null }) {
       <p><a href="/account">Sign in with your account</a> or enter a publishing token.</p>
       <label>Publishing token<input type="password" value={token} onChange={event => setToken(event.target.value)} required autoComplete="off" /></label>
       <button className="primary" disabled={busy}>Continue</button>
-    </form> : <div className="publish-grid">
+    </form> : <>
+      {!!namespaces.length && <div className="workspace-nav">
+        <div className="chips">{["Releases", "Analytics", "Webhooks", "Descriptions"].map(label =>
+          <button key={label} className="chip" aria-pressed={view === label} disabled={busy}
+            onClick={() => { setView(label); setError(""); setStatus(""); }}>{label}</button>)}</div>
+        <div className="section-heading">
+          {view !== "Releases" && <label>Namespace <select value={namespace} disabled={busy} onChange={event => setScope(event.target.value)}>
+            {namespaces.map(item => <option key={item}>{item}</option>)}
+          </select></label>}
+          <button className="text-button" disabled={busy} onClick={() => act(refresh)}>Refresh</button>
+        </div>
+      </div>}
+      {report.error && <p className="feedback error" role="alert">{report.error}</p>}
+      <div hidden={view !== "Releases"}><div className="publish-grid">
       <div>
         <form className="form-section" onSubmit={event => {
           event.preventDefault();
@@ -85,6 +119,7 @@ function Publisher({ initial }: { initial: PublishingBox[] | null }) {
             const created = decodeResponse(publishingBoxSchema, await publishRequest(token, "POST", "boxes", {}, payload), invalidResponse);
             setBoxes(entries => [...(entries ?? []), created]);
             setName(created.name);
+            setScope("");
             setNumber("");
           }, "Box created.");
         }}>
@@ -94,7 +129,7 @@ function Publisher({ initial }: { initial: PublishingBox[] | null }) {
           <button className="primary" disabled={busy}>Create box</button>
         </form>
         <div className="form-section">
-          <label>Manage box<select value={name} disabled={busy} onChange={event => { setName(event.target.value); setNumber(""); }}>
+          <label>Manage box<select value={name} disabled={busy} onChange={event => { setName(event.target.value); setScope(""); setNumber(""); }}>
             <option value="">Choose a box</option>{boxes.map(entry => <option key={entry.name}>{entry.name}</option>)}</select></label>
           {box && <form onSubmit={event => {
             event.preventDefault();
@@ -120,49 +155,21 @@ function Publisher({ initial }: { initial: PublishingBox[] | null }) {
           {version.artifacts.length > 0 && <ul className="upload-list">{version.artifacts.map(item => <li key={`${item.provider}/${item.architecture}`}>{providers[item.provider]} · {item.architecture} <span>SHA-256 recorded</span></li>)}</ul>}
           {state === "revoked" ? <p className="feedback error">Revoked. Contact a registry administrator to request restoration.</p>
             : state === "published" ? <a href={`/boxes/${boxPath(box.name)}`}>Open published box</a> : <>
-            {state === "draft" && <form key={`${name}/${number}`} onSubmit={event => {
-              event.preventDefault();
-              const form = event.currentTarget;
-              const { provider, architecture, file } = Object.fromEntries(new FormData(form));
-              if (!(file instanceof File) || !file.name.endsWith(".box") || !file.size || typeof provider !== "string" || typeof architecture !== "string") { setError("Choose a non-empty .box archive."); return; }
-              act(async () => {
-                let lastMessage: string | undefined;
-                const onProgress: UploadProgress = (label, bytes) => {
-                  const percent = bytes === null ? null : Math.floor(bytes / file.size * 100);
-                  const message = percent === null ? label : `${label} · ${percent}%`;
-                  if (message !== lastMessage) {
-                    setProgress(message);
-                    lastMessage = message;
-                  }
-                };
-                await uploadArchive(token, params, { provider, architecture, file }, onProgress);
-                await refresh();
-                form.reset();
-              }, "Artifact uploaded and verified.");
-            }}>
-              <label>Provider<select name="provider" defaultValue={query.get("provider") || ""} disabled={busy} required><option value="" disabled>Choose a provider</option>
-                {Object.entries(providers).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
-              <label>Architecture<select name="architecture" defaultValue={query.get("architecture") || "amd64"} disabled={busy}>{architectures.map(value => <option key={value}>{value}</option>)}</select></label>
-              <label>Box archive<input name="file" type="file" accept=".box" disabled={busy} required /></label>
-              <button className="secondary" disabled={busy}><Upload size={17} /> Upload or resume</button>
-              <p className="muted">Select the same file to resume an interrupted upload.</p>
-            </form>}
-            {state === "publishing" && <p role="status">Publishing is in progress. Retry to finish the release.</p>}
-            <button className="primary release" disabled={busy || version.artifacts.length === 0} onClick={() => act(async () => {
-              let release: PublishingRelease;
-              try {
-                release = decodeResponse(publishingReleaseSchema, await publishRequest(token, "POST", "release", params), invalidResponse);
-              } catch (failure) {
-                await refresh().catch(() => {});
-                throw failure;
-              }
-              await refresh();
-              return releaseState(release) === "published" ? "Version published to the catalogue." : "Publication is in progress.";
-            })}>{state === "publishing" ? "Retry publication" : "Publish version"}</button>
+            {state === "draft" ? <Draft key={name + "/" + number} box={box} version={version} {...controls}
+              release={report.data?.releases.find(item => item.name === name && item.version === number)} publish={publish} />
+              : <>
+                <p role="status">Publishing is in progress. Retry to finish the release.</p>
+                <button className="primary release" disabled={busy} onClick={publish}>Retry publication</button>
+              </>}
           </>}
         </>}
       </section>}
-    </div>}
-    {busy && <p className="publish-progress" role="status">{progress || "Working…"}</p>}
+      </div></div>
+      {view === "Descriptions" && <Descriptions key={namespace} boxes={targets} {...controls} />}
+      {view === "Analytics" && report.data && <Analytics report={report.data} boxes={targets} />}
+      {view === "Webhooks" && namespace && report.data && <Webhooks key={namespace} namespace={namespace} report={report.data} {...controls} />}
+      {(view === "Analytics" || view === "Webhooks") && !report.data && !report.error && <p role="status">Loading namespace…</p>}
+    </>}
+    {busy && <p className="publish-progress" role="status">Working…</p>}
   </section>;
 }

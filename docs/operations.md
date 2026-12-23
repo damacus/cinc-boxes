@@ -30,6 +30,8 @@ Run `node server/operations.mts webhooks` with an operator-configured HTTPS rece
 
 The worker sends JSON containing `id`, `event`, `name`, `version` and `occurredAt`. Box lifecycle events have a null version. Events include `release.published`, `release.revoked`, `release.restored`, `box.active`, `box.deprecated` and `box.retired`. Each request carries a Unix timestamp in `X-Cinc-Timestamp`. Validate `X-Cinc-Signature` as `sha256=` followed by the lowercase hexadecimal HMAC-SHA256 over the timestamp, one ASCII period and the raw body. Check freshness, compare in constant time and deduplicate by event ID.
 
+Publishers select namespace events on **Publish → Webhooks**. The operator controls the single receiver and signing key. The initial selection includes all events. Changing a selection only affects future events. The worker records each delivery result for seven days without storing request bodies, receiver URLs or signing keys in the history. The publisher dashboard shows up to 50 recent attempts.
+
 The outbox commits with each change. Enabling delivery can send the preceding seven days of events. Receivers should return a 2xx response within ten seconds. Delivery order can vary and duplicate delivery is possible. Each invocation claims up to 25 events. Failed attempts back off exponentially for up to eight attempts. Investigate failed jobs before the seven-day retention period expires.
 
 ## Rehearse recovery

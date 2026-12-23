@@ -1,0 +1,53 @@
+name: Publish a Cinc box
+description: Verify and upload a box variant to an existing Cinc Boxes draft
+inputs:
+  registry:
+    description: HTTPS registry origin
+    required: true
+  token:
+    description: Namespace service account token
+    required: true
+  box:
+    description: Namespace and box name
+    required: true
+  version:
+    description: Existing draft version
+    required: true
+  provider:
+    description: Provider identifier
+    required: true
+  architecture:
+    description: Guest architecture
+    required: true
+  archive:
+    description: Path to the box archive
+    required: true
+  sha256:
+    description: Expected SHA-256 of the original archive
+    required: true
+  release:
+    description: Publish the draft after verification
+    default: 'false'
+outputs:
+  sha256:
+    description: Verified SHA-256
+    value: ${{ steps.publish.outputs.sha256 }}
+  version:
+    description: Uploaded version
+    value: ${{ steps.publish.outputs.version }}
+runs:
+  using: composite
+  steps:
+    - id: publish
+      shell: bash
+      env:
+        REGISTRY: ${{ inputs.registry }}
+        TOKEN: ${{ inputs.token }}
+        BOX: ${{ inputs.box }}
+        VERSION: ${{ inputs.version }}
+        PROVIDER: ${{ inputs.provider }}
+        ARCHITECTURE: ${{ inputs.architecture }}
+        ARCHIVE: ${{ inputs.archive }}
+        SHA256: ${{ inputs.sha256 }}
+        RELEASE: ${{ inputs.release }}
+      run: node "$GITHUB_ACTION_PATH/scripts/publish.mjs"

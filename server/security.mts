@@ -37,7 +37,7 @@ export function requestBudget(limits: Limits) {
   return (peer: string, path: string, now = performance.now()) => {
     const kind = path.startsWith("/auth/") || path === "/api/account/link" ? "login"
       : /^\/api\/(?:v[12]\/authenticate|account\/(?:tokens|code)|admin\/services)$/.test(path) ? "token"
-      : path.startsWith("/api/") || path.startsWith("/artifacts/") || path.startsWith("/metadata/") ? "api" : null;
+      : path.startsWith("/api/") || path.startsWith("/feeds/") || path.startsWith("/artifacts/") || path.startsWith("/metadata/") ? "api" : null;
     if (!kind) return;
     const key = kind + ":" + peer;
     const capacity = limits[kind];

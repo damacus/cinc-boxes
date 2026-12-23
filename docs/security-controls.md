@@ -6,7 +6,7 @@ The registry applies limits at startup. All six settings take positive integers.
 | --- | ---: | --- |
 | `BOX_LOGIN_PER_MINUTE` | 120 | OAuth starts, callbacks and links per socket peer per replica |
 | `BOX_TOKEN_PER_MINUTE` | 120 | Vagrant authentication, CLI codes, token creation and service accounts per socket peer per replica |
-| `BOX_API_PER_MINUTE` | 6,000 | Other API, metadata and archive requests per socket peer per replica |
+| `BOX_API_PER_MINUTE` | 6,000 | Other API, release feed, metadata and archive requests per socket peer per replica |
 | `BOX_DOWNLOADS_PER_USER` | 6 | Concurrent archive GETs per signed-in account across all replicas |
 | `BOX_UPLOADS_PER_NAMESPACE` | 32 | Outstanding upload sessions per namespace across all replicas |
 | `BOX_NAMESPACE_BYTES` | 549,755,813,888 | Logical bytes per namespace across all replicas (512 GiB) |

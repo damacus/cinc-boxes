@@ -6,8 +6,11 @@ import Workspace, { LoadState } from "./Account.tsx";
 import { Publish } from "./Publish.tsx";
 import type { Dispatch, MouseEvent, ReactNode, SetStateAction } from "react";
 import type { LucideIcon } from "lucide-react";
-import type { z } from "zod/mini";
-import { catalogueSchema, decodeResponse, publishedBoxSchema } from "./api.ts";
+import { Discovery, Feeds, Theme, useWatchlist, WatchButton } from "./Discovery.tsx";
+import { Matrix, ReleaseHistory } from "./ReleaseHistory.tsx";
+import { configuration, variantKey, type Release } from "./releases.ts";
+import { useCatalogueResource } from "./useCatalogueResource.ts";
+import { catalogueSchema, publishedBoxSchema } from "./api.ts";
 import type { PublishedBox } from "./api.ts";
 import type { CatalogueSort } from "./catalog.ts";
 import { publishedDocs } from "./docs.ts";
@@ -19,41 +22,7 @@ const sortKeys: CatalogueSort[] = ["recent", "name"];
 const pageSize = 20;
 const maxSearchLength = 200;
 
-type Resource<T> = { url: string; attempt: number } & (
-  { data: T | null; failed?: false } | { failed: true; data?: never }
-);
 type FilterName = "provider" | "architecture" | "sort";
-
-function useCatalogueResource<T>(url: string | null, schema: z.ZodMiniType<T>, delay = 0) {
-  const [attempt, retry] = useState(0);
-  const [result, setResult] = useState<Resource<T> | null>(null);
-
-  useEffect(() => {
-    if (!url) return;
-    const controller = new AbortController();
-    async function read(url: string) {
-      try {
-        const response = await fetch(url, { signal: controller.signal });
-        if (!response.ok && response.status !== 404) throw new Error("Could not load boxes.");
-        const payload: unknown = response.ok ? await response.json() : null;
-        const data = response.ok ? decodeResponse(schema, payload, "Could not load boxes.") : null;
-        if (!controller.signal.aborted) setResult({ url, attempt, data });
-      } catch {
-        if (!controller.signal.aborted) setResult({ url, attempt, failed: true });
-      }
-    }
-    const timer = setTimeout(() => void read(url), delay);
-    return () => {
-      clearTimeout(timer);
-      controller.abort();
-    };
-  }, [url, schema, delay, attempt]);
-
-  return {
-    result: result?.url === url && result.attempt === attempt ? result : null,
-    retry: () => retry(value => value + 1),
-  };
-}
 
 export function App() {
   const path = window.location.pathname;
@@ -85,6 +54,7 @@ export function App() {
         <a href="/publish" aria-current={path === "/publish" ? "page" : undefined}>Publish</a>
         <a href="/account" aria-current={workspace ? "page" : undefined}>Account</a>
       </nav>
+      <Theme />
     </header>
     <main id="main" tabIndex={-1}>
       {status.data?.message && <p className="notice" role="status"><strong>Maintenance</strong> · {status.data.message}</p>}
@@ -132,6 +102,7 @@ function LoadError({ children, retry }: { children: ReactNode; retry: () => void
 }
 
 function Catalogue({ demo }: { demo: boolean }) {
+  const list = useWatchlist(demo);
   const initial = new URLSearchParams(window.location.search);
   const [query, setQuery] = useState((initial.get("q") || "").slice(0, maxSearchLength));
   const [selectedProviders, setProviders] = useState(initial.getAll("provider").filter(value => Object.hasOwn(providers, value)));
@@ -216,7 +187,7 @@ function Catalogue({ demo }: { demo: boolean }) {
   const clear = () => { setProviders([]); setArchitecture(""); setSort("recent"); setQuery(""); setPage(1); setPopover(""); };
   const active = Boolean(selectedProviders.length || architecture || query || sort !== "recent");
   return <section className="catalogue">
-    <h1>Discover boxes</h1>
+    <div className="catalogue-heading"><h1>Discover boxes</h1><Discovery demo={demo} list={list} /></div>
     <div className="toolbar" ref={controls}>
       <label className="search"><Search size={24} /><input type="search" aria-label="Search boxes" maxLength={maxSearchLength}
         placeholder="Search by namespace/name (e.g. bento/ubuntu-24.04)" value={query} onChange={event => change(setQuery, event.target.value)} /></label>
@@ -262,7 +233,7 @@ function Catalogue({ demo }: { demo: boolean }) {
       <thead><tr><th scope="col">Box</th><th scope="col">Release</th><th scope="col">Providers</th><th scope="col">Architectures</th></tr></thead>
       <tbody>{rows.map(({ box, release, artifacts }) => <tr key={box.name}>
         <td data-label="Box"><div className="box-cell"><Box aria-hidden="true" /><div><a className="box-link" href={`/boxes/${boxPath(box.name)}${demo ? "?demo" : ""}`}>{box.name}</a>{box.lifecycle === "deprecated" && <strong> · Deprecated</strong>}<p>{box.description}</p></div></div></td>
-        <td data-label="Release"><time dateTime={release.releasedAt}>{formatDate(release.releasedAt)}</time></td>
+        <td data-label="Release"><time dateTime={release.releasedAt}>{formatDate(release.releasedAt)}</time>{!architecture && !selectedProviders.length && <WatchButton list={list} box={box} />}</td>
         <td data-label="Providers"><div className="chips">{[...new Set(artifacts.map(item => item.provider))].map(key => <button className="chip" key={key} onClick={() => toggleProvider(key)}
           aria-pressed={selectedProviders.includes(key)}>{providers[key] || key}</button>)}</div></td>
         <td data-label="Architectures"><div className="chips">{[...new Set(artifacts.map(item => item.architecture))].map(key => <button className="chip" key={key}
@@ -303,38 +274,51 @@ function toggleItem<T>(values: T[], item: T) {
 
 function Details({ box, home }: { box: PublishedBox; home: string }) {
   const account = useResource(box.example ? null : "/api/account", accountSchema);
+  const list = useWatchlist(!!box.example);
   const signIn = account.data?.protected && !account.data.user;
-  const [selected, setSelected] = useState(box.versions[0].version);
+  const requested = new URLSearchParams(window.location.search).get("version");
+  const [selected, setSelected] = useState(() => box.versions.find(item => item.version === requested)?.version ?? box.versions[0].version);
   const release = box.versions.find(version => version.version === selected) ?? box.versions[0];
   const [selectedArtifact, setSelectedArtifact] = useState("");
-  const artifact = release.artifacts.find(item => `${item.provider}/${item.architecture}` === selectedArtifact) || release.artifacts[0];
+  const artifact = release.artifacts.find(item => variantKey(item) === selectedArtifact) || release.artifacts[0];
+  function chooseVersion(value: string) {
+    const url = new URL(window.location.href);
+    url.searchParams.set("version", value);
+    window.history.replaceState(null, "", url);
+    setSelected(value);
+    setSelectedArtifact("");
+  }
   const metadataUrl = `${window.location.origin}/metadata/${boxPath(box.name)}.json`;
   return <section className="interior">
     <a className="back" href={home}><ArrowLeft size={18} /> Discover boxes</a>
     <h1>{box.name}</h1>
     <p className="lede">{box.description}</p>
+    <div className="box-actions">
+      <WatchButton list={list} box={box} />
+      {!box.example && <Feeds name={box.name} />}
+      {list.error && <p role="alert">This browser could not save your watchlist.</p>}
+    </div>
     {box.lifecycle === "deprecated" && <p className="notice">This box is deprecated. {box.replacement &&
       <a href={"/boxes/" + boxPath(box.replacement)}>Use {box.replacement} instead.</a>}</p>}
+    {requested && requested !== selected && <p className="notice">The requested release is unavailable. Showing {selected}.</p>}
     {box.example && <p className="demo-note">Example record. Downloads and install commands appear on published boxes.</p>}
     <div className="detail-grid">
       <section aria-labelledby="release-title">
-        <div className="section-heading"><h2 id="release-title">Versions</h2><label><span className="sr-only">Release version</span><select value={selected} onChange={event => { setSelected(event.target.value); setSelectedArtifact(""); }}>
+        <div className="section-heading"><h2 id="release-title">Versions</h2><label><span className="sr-only">Release version</span><select value={selected} onChange={event => chooseVersion(event.target.value)}>
           {box.versions.map(version => <option key={version.version}>{version.version}</option>)}</select></label></div>
         <p className="muted">Released {formatDate(release.releasedAt)}</p>
         {release.notes && <p className="release-notes">{release.notes}</p>}
+        <Matrix release={release} selected={artifact ? variantKey(artifact) : ""} choose={setSelectedArtifact} />
         <div className="artifacts">
-          {release.artifacts.map(item => {
-            const key = `${item.provider}/${item.architecture}`;
-            return <article className="artifact" key={key}>
-              <button className="text-button" aria-pressed={artifact === item} onClick={() => setSelectedArtifact(key)}>{providers[item.provider]} · {item.architecture}</button>
-              {item.path && (signIn ? <a href="/account">Sign in to download</a> : <a href={item.path} download aria-label={`Download ${providers[item.provider]} ${item.architecture}`}><Download size={18} /> Download</a>)}
-              <p>{kitchenSupport(item.provider)}</p>
-              {item.sha256 && <details><summary>SHA-256 and provenance</summary>
-                <p>Released {formatDate(release.releasedAt)}{item.bytes ? " · " + item.bytes.toLocaleString() + " bytes" : ""}</p>
-                {item.checksumOrigin && <p>Publisher-reported checksum source · {item.checksumOrigin}</p>}
-                <code>{item.sha256}</code></details>}
-            </article>;
-          })}
+          {artifact && <article className="artifact">
+            <strong>{providers[artifact.provider]} · {artifact.architecture}</strong>
+            {artifact.path && (signIn ? <a href="/account">Sign in to download</a> : <a href={artifact.path} download aria-label={`Download ${providers[artifact.provider]} ${artifact.architecture}`}><Download size={18} /> Download</a>)}
+            <p>{kitchenSupport(artifact.provider)}</p>
+            {artifact.sha256 && <details><summary>SHA-256 and provenance</summary>
+              <p>Released {formatDate(release.releasedAt)}{artifact.bytes ? " · " + artifact.bytes.toLocaleString() + " bytes" : ""}</p>
+              {artifact.checksumOrigin && <p>Publisher-reported checksum source · {artifact.checksumOrigin}</p>}
+              <code>{artifact.sha256}</code></details>}
+          </article>}
         </div>
       </section>
       {!box.example && artifact && <aside className="usage">
@@ -347,16 +331,41 @@ function Details({ box, home }: { box: PublishedBox; home: string }) {
         </>}
         <h3>Vagrant</h3>
         <CodeBlock text={`vagrant box add ${metadataUrl} --box-version ${release.version} --provider ${artifact.provider} --architecture ${artifact.architecture}`} />
-        <h3>Test Kitchen</h3>
-        <CodeBlock text={`driver:\n  name: vagrant\n  box: ${box.name}\n  box_url: ${metadataUrl}\n  box_version: "${release.version}"\n  provider: ${artifact.provider}\n  box_arch: ${artifact.architecture}`} />
+        <Generator box={box.name} metadata={metadataUrl} version={release.version} artifact={artifact} />
       </aside>}
     </div>
+    <ReleaseHistory versions={box.versions} selected={selected} choose={chooseVersion} />
   </section>;
 }
 
-function CodeBlock({ text }: { text: string }) {
+function Generator({ box, metadata, version, artifact }: {
+  box: string; metadata: string; version: string; artifact: Release["artifacts"][number];
+}) {
+  const [hostname, setHostname] = useState("");
+  const [suite, setSuite] = useState("default");
+  const files = configuration(box, metadata, version, artifact, hostname, suite);
+  return <>
+    <h3>Configuration</h3>
+    <div className="generator">
+      <label>Vagrant hostname<input placeholder="Optional" maxLength={63} value={hostname} onChange={event => setHostname(event.target.value)} /></label>
+      <label>Kitchen suite<input required maxLength={63} value={suite} onChange={event => setSuite(event.target.value)} /></label>
+    </div>
+    {files ? <>
+      <h3>Vagrantfile</h3>
+      <CodeBlock text={files.vagrant} label="Vagrantfile" />
+      <h3>Test Kitchen · kitchen.yml</h3>
+      <CodeBlock text={files.kitchen} label="kitchen.yml" />
+    </> : <p role="alert">Enter a suite name. Use letters, numbers and internal hyphens for both names.</p>}
+  </>;
+}
+
+function CodeBlock({ text, label = "command" }: { text: string; label?: string }) {
+  return <Snippet key={text} text={text} label={label} />;
+}
+
+function Snippet({ text, label }: { text: string; label: string }) {
   const [status, setStatus] = useState("");
-  return <div className="code-block"><pre>{text}</pre><button className="icon-button" aria-label="Copy command" onClick={async () => {
+  return <div className="code-block"><pre>{text}</pre><button className="icon-button" aria-label={"Copy " + label} onClick={async () => {
     try { await navigator.clipboard.writeText(text); setStatus("Copied"); } catch { setStatus("Select the text to copy it."); }
-  }}>{status === "Copied" ? <Check size={18} /> : <Copy size={18} />}</button><span className="sr-only" role="status">{status}</span></div>;
+  }}>{status === "Copied" ? <Check size={18} /> : <Copy size={18} />}</button><span role="status">{status}</span></div>;
 }
