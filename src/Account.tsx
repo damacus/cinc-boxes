@@ -5,6 +5,7 @@ import { z } from "zod/mini";
 import { statusSchema, accessSchema, auditSchema, releasesSchema, request, useResource } from "./account-api.ts";
 import type { Account } from "./account-api.ts";
 import "./account.css";
+import { Operations } from "./Operations.tsx";
 
 function date(value: string) {
   return new Date(value).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
@@ -82,6 +83,7 @@ const sections = [
 ];
 const administration = [
   { key: "overview", label: "Overview", Icon: Activity },
+  { key: "operations", label: "Operations", Icon: ShieldCheck },
   { key: "lifecycle", label: "Box lifecycle", Icon: PackageOpen },
   { key: "services", label: "Service accounts", Icon: Bot },
   { key: "access", label: "Publisher access", Icon: Users },
@@ -319,6 +321,7 @@ function TokenList({ tokens, refresh, people }: { tokens: Account["tokens"]; ref
 
 function Admin({ view }: { view: string }) {
   const access = useResource(view === "access" || view === "tokens" ? "/api/admin/access" : null, accessSchema);
+  if (view === "operations") return <Operations />;
   if (view === "overview") return <Overview />;
   if (view === "services") return <Services />;
   if (view === "lifecycle") return <Lifecycle />;
@@ -454,6 +457,8 @@ function Audit() {
       </div>
     </form>
     {!data ? <LoadState {...audit} /> : <>
+      <p>{data.total > 10000 ? "Narrow the filters to 10,000 events to export." :
+        <a href={"/api/admin/audit.csv?"+filters} download>Export all matching events as CSV</a>} · Free-text reasons are excluded.</p>
       <div className="inline-controls" role="group" aria-label="Audit pages">
         <p role="status">{data.total ? `${data.total} ${data.total === 1 ? "event" : "events"} · Page ${data.page} of ${Math.ceil(data.total / data.limit)}` : "No matching events."}</p>
         {data.total > data.limit && <>

@@ -1,0 +1,21 @@
+services:
+  postgres:
+    extends:
+      file: ../compose.yaml
+      service: postgres
+    environment:
+      POSTGRES_PASSWORD: "${DRILL_DATABASE_PASSWORD:?Missing drill password}"
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "cinc_boxes", "-d", "cinc_boxes"]
+    ports: ["127.0.0.1::5432"]
+  rustfs:
+    extends:
+      file: ../compose.yaml
+      service: rustfs
+    environment:
+      RUSTFS_ACCESS_KEY: "${DRILL_ACCESS_KEY:?Missing drill access key}"
+      RUSTFS_SECRET_KEY: "${DRILL_SECRET_KEY:?Missing drill secret}"
+    ports: ["127.0.0.1::9000"]
+volumes:
+  postgres-data:
+  rustfs-data:

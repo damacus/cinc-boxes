@@ -52,7 +52,36 @@ test("administrators control expiring CI grants, notices and reversible box life
   const name = namespace + "/old", replacement = namespace + "/new";
   const first = await issue();
   assert.equal((await publish(first.token, "other/box")).status,403);
+  const sendReport=(token,body)=>fetch(local+"/api/publish/bento-report",{
+    method:"POST",headers:{authorization:"Bearer "+token,"content-type":"application/json"},body:JSON.stringify(body),
+  });
+  const report={name:"bento/"+namespace,failed:false,variants:[{version:"1.0.0",provider:"qemu",architecture:"arm64",held:true}]};
+  assert.equal((await sendReport(first.token,report)).status,403);
+  const bento=randomUUID();
+  await db.query("INSERT INTO namespaces(name) VALUES ('bento') ON CONFLICT DO NOTHING");
+  await db.query("INSERT INTO namespace_maintainers(namespace,token_sha256,verified_at) VALUES ('bento',$1,now())",[digest(bento)]);
+  try {
+    assert.equal((await sendReport(bento,{...report,name:"other/demo"})).status,400);
+    const accepted=await sendReport(bento,report);
+    assert.equal(accepted.status,200);
+    assert.deepEqual(await accepted.json(),{recorded:true});
+    const sync=(await (await call("operations")).json()).sync.find(row=>row.name===report.name);
+    assert.equal(sync.changes[0].change,"held");
+  } finally {
+    await db.query("DELETE FROM namespace_maintainers WHERE token_sha256=$1",[digest(bento)]);
+    await db.query("DELETE FROM bento_reports WHERE name=$1",[report.name]);
+  }
+  const used=async()=> (await db.query("SELECT last_used_at FROM service_accounts WHERE id=$1",[first.id])).rows[0].last_used_at;
+  assert.equal(await used(),null);
+  assert.equal((await fetch(local+"/api/v2/authenticate",{headers:{authorization:"Bearer "+first.token}})).status,200);
+  assert.ok(await used());
+  await db.query("UPDATE service_accounts SET last_used_at=NULL WHERE id=$1",[first.id]);
   assert((await publish(first.token, name)).ok);
+  const inventory=await (await call("operations")).json();
+  const service=inventory.credentials.find(item=>item.namespace===namespace);
+  assert.equal(service.owner,admin);
+  assert.ok(service.lastUsed && service.expires);
+  assert.ok(!JSON.stringify(inventory).includes(first.token));
   assert.equal((await call("services/revoke",{id:first.id})).status,200);
   assert.equal((await publish(first.token, replacement)).status,403);
   const second = await issue();

@@ -32,6 +32,8 @@ jobs:
           cosign-release: v3.1.7
       - run: npm ci
       - name: Verify dependency tree, release metadata and application
+        env:
+          BOX_RESTORE_TEST: "1"
         run: node scripts/release-report.mts
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()

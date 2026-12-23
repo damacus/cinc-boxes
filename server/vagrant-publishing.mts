@@ -133,7 +133,9 @@ export function vagrantPublishing({
       const { rows: [maintainer] } = await db.query(`SELECT namespace FROM publisher_access
         WHERE token_sha256=$1 AND verified_at IS NOT NULL ORDER BY namespace LIMIT 1`, [digest]);
       if (!maintainer) problem(403, "Enter a verified namespace publishing token.");
-      return success({ user: { username: z.string().parse(maintainer.namespace) } });
+      const namespace=z.string().parse(maintainer.namespace);
+      await authorised(db,namespace,digest);
+      return success({ user: { username: namespace } });
     }
     if (resource === "user" && method === "GET") {
       return success({ username: path[0], boxes: await namespaceBoxes(db, digest, path[0]) });

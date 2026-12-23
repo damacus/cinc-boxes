@@ -13,6 +13,7 @@ export async function checkArtifacts(db: DatabaseClient, storage: Pick<ObjectSto
   for (const row of rows) {
     const digest = String(row.sha256);
     let ok = false;
+    let result = "unreadable";
     try {
       const { body } = await storage.open(artifactKey(digest));
       const hash = createHash("sha256");
@@ -23,15 +24,17 @@ export async function checkArtifacts(db: DatabaseClient, storage: Pick<ObjectSto
         hash.update(chunk);
       }
       ok = bytes === Number(row.bytes) && hash.digest("hex") === digest;
-    } catch {
-      // Read failures and mismatches both require investigation. Never delete data.
+      result = ok ? "verified" : "mismatch";
+    } catch (error) {
+      if (error instanceof Error && ["NotFound","NoSuchKey"].includes(error.name)) result = "missing";
     }
     if (!ok) {
       failures++;
       console.error("Artifact check failed", digest);
     }
-    await db.query(`INSERT INTO artifact_checks(sha256,checked_at,ok) VALUES ($1,now(),$2)
-      ON CONFLICT (sha256) DO UPDATE SET checked_at=now(),ok=excluded.ok`, [digest,ok]);
+    await db.query(`WITH recorded AS (INSERT INTO integrity_history(sha256,checked_at,result)
+      VALUES ($1,now(),$3)) INSERT INTO artifact_checks(sha256,checked_at,ok) VALUES ($1,now(),$2)
+      ON CONFLICT (sha256) DO UPDATE SET checked_at=now(),ok=excluded.ok`, [digest,ok,result]);
   }
   return { checked: rows.length, failures };
 }
@@ -87,6 +90,8 @@ async function run() {
   try {
     await db.query("DELETE FROM registry_outbox WHERE occurred_at <= now()-interval '7 days'");
     if (mode === "integrity") {
+      await db.query(`INSERT INTO storage_samples SELECT (now() AT TIME ZONE 'UTC')::date,coalesce(sum(bytes),0) FROM artifacts
+        ON CONFLICT(day) DO UPDATE SET bytes=excluded.bytes`);
       const batch = Number(process.env.BOX_CHECK_BATCH ?? 5);
       if (!Number.isSafeInteger(batch) || batch < 1 || batch > 100) throw new Error("Invalid integrity batch");
       const result = await checkArtifacts(db,createObjectStore(),batch);

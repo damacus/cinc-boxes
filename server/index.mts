@@ -12,6 +12,7 @@ import { releasesFeed, trending } from "./discovery.mts";
 import { publishedDocs } from "../src/docs.ts";
 import { authorisedRead, checkArchive, egressLimit, moderate, scopePaths } from "./delivery.mts";
 import { createMetrics } from "./performance.mts";
+import { dashboard, dependencies } from "./dashboard.mts";
 import { requireAdmin, identityRoute } from "./identity.mts";
 import { openDatabase, registryBoxSchema } from "./database.mts";
 import type { Database, RegistryArtifact, RegistryBox } from "./database.mts";
@@ -160,6 +161,7 @@ async function staticResponse(client: string, request: IncomingMessage, response
 }
 
 export function createRegistry(env = process.env, {
+  automaticMaintenance = true,
   requestBodyTimeoutMs = 120_000,
   archiveBodyTimeoutMs = archiveTimeoutMs,
   stockUploadTimeoutMs = stockArchiveTimeoutMs,
@@ -213,6 +215,14 @@ export function createRegistry(env = process.env, {
       const exposition = await metrics.scrape(await database());
       response.writeHead(200, { "Content-Type": "text/plain; version=0.0.4; charset=utf-8", "Cache-Control": "no-store" }).end(exposition);
       return;
+    }
+    if (pathname === "/api/admin/operations" || pathname === "/api/admin/dependencies") {
+      response.setHeader("Cache-Control","no-store");
+      if (request.method !== "GET") problem(405,"Method not allowed.");
+      const db=await database();
+      await requireAdmin(db,request,env);
+      return json(response,200,pathname.endsWith("/dependencies")
+        ? await dependencies(db,storage,env) : await dashboard(db,url.searchParams,env));
     }
     if (pathname === "/api/admin/statistics") {
       if (request.method !== "GET") problem(405, "Method not allowed.");
@@ -368,10 +378,10 @@ export function createRegistry(env = process.env, {
   });
   server.setTimeout(45000, socket => socket.destroy());
   let work: Promise<void> | undefined;
-  const timer = setInterval(() => {
+  const timer = automaticMaintenance ? setInterval(() => {
     work ??= publisher.maintenance().catch((error: unknown) => console.error("Registry maintenance failed:", errorMessage(error)))
       .finally(() => { work = undefined; });
-  }, 30000).unref();
+  }, 30000).unref() : undefined;
 
   async function close() {
     clearInterval(timer);

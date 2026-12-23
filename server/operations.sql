@@ -6,6 +6,30 @@ CREATE TABLE IF NOT EXISTS artifact_checks (
   ok boolean NOT NULL
 );
 
+ALTER TABLE service_accounts ADD COLUMN IF NOT EXISTS last_used_at timestamptz;
+ALTER TABLE artifacts ADD COLUMN IF NOT EXISTS registered_at timestamptz NOT NULL DEFAULT now();
+
+CREATE TABLE IF NOT EXISTS storage_samples (
+  day date PRIMARY KEY,
+  bytes bigint NOT NULL
+);
+CREATE TABLE IF NOT EXISTS integrity_history (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  sha256 text NOT NULL,
+  checked_at timestamptz NOT NULL,
+  result text NOT NULL
+);
+CREATE INDEX IF NOT EXISTS integrity_digest ON integrity_history(sha256,id DESC);
+
+CREATE TABLE IF NOT EXISTS bento_reports (
+  name text PRIMARY KEY,
+  reported_at timestamptz NOT NULL DEFAULT now(),
+  successful_at timestamptz,
+  failed boolean NOT NULL,
+  previous jsonb NOT NULL DEFAULT '[]',
+  current_variants jsonb NOT NULL DEFAULT '[]'
+);
+
 -- Enqueue in the transaction that makes the release visible. The recipient
 -- receives only identifiers, never moderation notes, credentials or user data.
 CREATE TABLE IF NOT EXISTS registry_outbox (
