@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createReadStream } from "node:fs";
 import { mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
@@ -37,9 +37,15 @@ async function measure(body: Readable) {
 }
 
 const project = "restore-" + randomUUID();
+const composeEnv = {
+  ...process.env,
+  DRILL_DATABASE_PASSWORD: randomBytes(24).toString("hex"),
+  DRILL_ACCESS_KEY: randomBytes(10).toString("hex"),
+  DRILL_SECRET_KEY: randomBytes(24).toString("hex"),
+};
 function compose(...args: string[]) {
   return execFileSync("docker", ["compose", "-p", project, "-f", "scripts/restore.yaml", ...args],
-    { encoding: "utf8" }).trim();
+    { env:composeEnv, encoding: "utf8" }).trim();
 }
 
 function endpoint(service: string, port: string) {
@@ -55,7 +61,7 @@ async function transfer(file: string, dump: boolean) {
       : ["pg_restore", "--exit-on-error", "--no-owner", "--no-acl", "-d", "cinc_boxes"];
     execFileSync("docker", ["compose", "-p", project, "-f", "scripts/restore.yaml",
       "exec", "-T", "postgres", ...command, "-U", "cinc_boxes"],
-      { stdio: dump ? ["ignore", handle.fd, "inherit"] : [handle.fd, "ignore", "inherit"] });
+      { env:composeEnv, stdio: dump ? ["ignore", handle.fd, "inherit"] : [handle.fd, "ignore", "inherit"] });
   } finally {
     await handle.close();
   }
@@ -222,11 +228,11 @@ async function drill(input?: string) {
   const directory = input ?? await mkdtemp(join(tmpdir(),"restore-"));
   try {
     compose("up","-d","--wait");
-    const connection = "postgresql://cinc_boxes:cinc-boxes-local@" + endpoint("postgres","5432");
+    const connection = "postgresql://cinc_boxes:"+composeEnv.DRILL_DATABASE_PASSWORD+"@" + endpoint("postgres","5432");
     const env = {
       DATABASE_URL: connection + "/cinc_boxes", BOX_REQUIRE_AUTH: "true",
       BOX_S3_ENDPOINT: "http://" + endpoint("rustfs","9000"), BOX_S3_BUCKET: "restore",
-      AWS_ACCESS_KEY_ID: "cinc-boxes-local", AWS_SECRET_ACCESS_KEY: "cinc-boxes-local-storage",
+      AWS_ACCESS_KEY_ID: composeEnv.DRILL_ACCESS_KEY, AWS_SECRET_ACCESS_KEY: composeEnv.DRILL_SECRET_KEY,
     };
     if (!input) await fixture(directory,connection);
     const start = performance.now();

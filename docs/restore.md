@@ -3,7 +3,7 @@
 Run from the repository root with Node 26, dependencies installed and a local
 Docker Compose daemon. Use a trusted machine with enough free space for the
 database and all restored objects. PostgreSQL and RustFS use the versions in
-`compose.yaml`, a unique project, fresh volumes and random loopback ports.
+`compose.yaml`, a unique project, fresh volumes, random per-run credentials and random loopback ports.
 The registry runs on loopback with a fresh download token. The drill starts
 no webhook or sync workers. Keep the original service and its credentials
 out of this environment.

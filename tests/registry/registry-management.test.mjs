@@ -62,7 +62,9 @@ test("administrators control expiring CI grants, notices and reversible box life
   await db.query("INSERT INTO namespace_maintainers(namespace,token_sha256,verified_at) VALUES ('bento',$1,now())",[digest(bento)]);
   try {
     assert.equal((await sendReport(bento,{...report,name:"other/demo"})).status,400);
-    assert.equal((await sendReport(bento,report)).status,200);
+    const accepted=await sendReport(bento,report);
+    assert.equal(accepted.status,200);
+    assert.deepEqual(await accepted.json(),{recorded:true});
     const sync=(await (await call("operations")).json()).sync.find(row=>row.name===report.name);
     assert.equal(sync.changes[0].change,"held");
   } finally {

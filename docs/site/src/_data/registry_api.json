@@ -4462,141 +4462,22 @@
         ],
         "responses": {
           "200": {
-            "description": "Success",
+            "description": "Report recorded",
             "content": {
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "properties": {
-                    "events": {
-                      "type": "array",
-                      "items": {
-                        "type": "string"
-                      }
-                    },
-                    "subscribed": {
-                      "type": "array",
-                      "items": {
-                        "type": "string"
-                      }
-                    },
-                    "variants": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "name": {
-                            "type": "string"
-                          },
-                          "version": {
-                            "type": "string"
-                          },
-                          "provider": {
-                            "type": "string"
-                          },
-                          "architecture": {
-                            "type": "string"
-                          },
-                          "storage": {
-                            "type": "number"
-                          },
-                          "downloads": {
-                            "type": "number"
-                          },
-                          "transferred": {
-                            "type": "number"
-                          }
-                        },
-                        "required": [
-                          "name",
-                          "version",
-                          "provider",
-                          "architecture",
-                          "storage",
-                          "downloads",
-                          "transferred"
-                        ]
-                      }
-                    },
-                    "releases": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "name": {
-                            "type": "string"
-                          },
-                          "version": {
-                            "type": "string"
-                          },
-                          "uploads": {
-                            "type": "number"
-                          },
-                          "scheduledAt": {
-                            "type": "string",
-                            "nullable": true
-                          },
-                          "failure": {
-                            "type": "string",
-                            "nullable": true
-                          }
-                        },
-                        "required": [
-                          "name",
-                          "version",
-                          "uploads",
-                          "scheduledAt",
-                          "failure"
-                        ]
-                      }
-                    },
-                    "history": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "id": {
-                            "type": "string"
-                          },
-                          "attempt": {
-                            "type": "number"
-                          },
-                          "name": {
-                            "type": "string"
-                          },
-                          "version": {
-                            "type": "string",
-                            "nullable": true
-                          },
-                          "event": {
-                            "type": "string"
-                          },
-                          "attemptedAt": {
-                            "type": "string"
-                          },
-                          "delivered": {
-                            "type": "boolean"
-                          }
-                        },
-                        "required": [
-                          "id",
-                          "attempt",
-                          "name",
-                          "version",
-                          "event",
-                          "attemptedAt",
-                          "delivered"
-                        ]
-                      }
-                    }
-                  },
                   "required": [
-                    "events",
-                    "subscribed",
-                    "variants",
-                    "releases",
-                    "history"
-                  ]
+                    "recorded"
+                  ],
+                  "properties": {
+                    "recorded": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    }
+                  }
                 }
               }
             }
