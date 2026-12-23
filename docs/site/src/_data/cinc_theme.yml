@@ -19,6 +19,9 @@ sidebar:
   - label: Publish a box
     url: /publish/
     section: publish
+  - label: Registry operations
+    url: /operations/
+    section: operations
   - label: Deploy the registry
     url: /deploy/
     section: deploy

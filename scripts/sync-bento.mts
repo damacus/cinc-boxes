@@ -111,12 +111,26 @@ async function main() {
   if (publish && (!directory || !origin || !token || !origin.startsWith("https://") || new URL(origin).origin !== origin)) {
     throw new Error("Publication requires --directory, --origin https://host and BOX_IMPORT_TOKEN");
   }
+  async function report(name:string|null,failed:boolean,items:unknown[]) {
+    if (!publish) return;
+    const response=await fetch(origin+"/api/publish/bento-report",{
+      method:"POST",redirect:"error",signal:AbortSignal.timeout(15000),
+      headers:{"Content-Type":"application/json",Authorization:"Bearer "+token},
+      body:JSON.stringify({name,failed,variants:items}),
+    });
+    await response.body?.cancel();
+    if (!response.ok) throw new Error("Report rejected");
+  }
   for (const name of names) {
+    let failed=false;
+    const items:{version:string;provider:string;architecture:string;checksum?:string;held:boolean}[]=[];
     try {
       const response = await fetch("https://vagrantcloud.com/api/v2/vagrant/"+name,{signal:AbortSignal.timeout(30000),redirect:"error"});
       if (!response.ok) throw new Error("Catalogue unavailable");
       const variants = latest(name,await response.json());
       const approved = eligible(variants);
+      for(const v of variants) items.push({version:v.version,provider:v.provider,architecture:v.architecture,
+        checksum:v.checksum,held:!approved.includes(v)});
       console.log(JSON.stringify({name,version:variants[0].version,variants:approved.length,held:variants.length-approved.length}));
       if (!directory || !approved.length) continue;
       // A receipt records successful publication to this origin. A failed job
@@ -135,6 +149,7 @@ async function main() {
       for (const variant of approved) {
         try { batch.push(await prepare(variant,directory,retained.get(variant.file))); }
         catch {
+          items[variants.indexOf(variant)].held=true;
           console.error(JSON.stringify({file:variant.file,status:"held"}));
           throw new Error("Review archive");
         }
@@ -148,9 +163,19 @@ async function main() {
       }
     } catch {
       process.exitCode = 1;
+      failed=true;
       console.error(JSON.stringify({name,status:"incomplete"}));
+    } finally {
+      await report(name,failed,items).catch(()=>{
+        process.exitCode=1;
+        console.error(JSON.stringify({name,status:"report failed"}));
+      });
     }
   }
+  await report(null,Boolean(process.exitCode),[]).catch(()=>{
+    process.exitCode=1;
+    console.error("Could not record Bento run.");
+  });
 }
 
 if (import.meta.main) await main();

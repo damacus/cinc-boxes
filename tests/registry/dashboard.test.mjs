@@ -1,0 +1,40 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {createHash,randomUUID} from "node:crypto";
+import {openDatabase} from "../../server/database.mts";
+import {dashboard,recordBento} from "../../server/dashboard.mts";
+import {checkArtifacts} from "../../server/operations.mts";
+
+test("retention preview protects references and recovery archives, records failures and keeps last successful sync",async t=>{
+  const db=await openDatabase(process.env.BOX_TEST_DATABASE_URL);
+  t.after(()=>db.close());
+  const ns=randomUUID(),name="bento/"+ns;
+  const [free,reserved,linked]=[1,2,3].map(i=>createHash("sha256").update(ns+i).digest("hex"));
+  const query=new URLSearchParams("days=30&sha256="+free);
+  await db.transaction(async client=>{
+    const preview=()=>dashboard(client,query,{BOX_RECOVERY_SHA256:reserved});
+    const start=(await preview()).usage.reclaimable;
+    await client.query("INSERT INTO namespaces(name) VALUES ($1)",[ns]);
+    await client.query("INSERT INTO boxes(name,namespace,description) VALUES ($1,$2,'test')",[ns+"/test",ns]);
+    await client.query("INSERT INTO releases(box_name,version,notes) VALUES ($1,'1.0.0','')",[ns+"/test"]);
+    for(const sha of [free,reserved,linked]) await client.query("INSERT INTO artifacts(sha256,bytes,registered_at) VALUES ($1,500,now()-interval '40 days')",[sha]);
+    await client.query("INSERT INTO variants(box_name,version,provider,architecture,sha256) VALUES ($1,'1.0.0','qemu','arm64',$2)",[ns+"/test",linked]);
+    assert.equal((await preview()).usage.reclaimable,start+500);
+    assert.equal((await dashboard(client,new URLSearchParams("days=90"),{})).usage.reclaimable,start);
+    const scoped={query:(sql,args)=>sql.startsWith("SELECT a.sha256") ? {rows:[{sha256:free,bytes:500}]} : client.query(sql,args)};
+    await checkArtifacts(scoped,{open:async()=>{throw Object.assign(Error(),{name:"NoSuchKey"});}},1);
+    await checkArtifacts(scoped,{open:async()=>({body:[Buffer.from("wrong")]})},1);
+    assert.deepEqual((await preview()).checks.map(x=>x.result),["mismatch","missing"]);
+    const item={version:"1.0.0",provider:"qemu",architecture:"arm64",held:false};
+    await recordBento(client,{name,variants:[item],failed:false});
+    await recordBento(client,{name,variants:[],failed:true});
+    const last=(await preview()).sync.find(x=>x.name===name);
+    assert.ok(last.failed && last.successfulAt);
+    await recordBento(client,{name,variants:[{...item,version:"2.0.0"}],failed:false});
+    assert.equal((await preview()).sync.find(x=>x.name===name).changes[0].change,"changed");
+    await client.query("DELETE FROM namespaces WHERE name=$1",[ns]);
+    await client.query("DELETE FROM artifacts WHERE sha256=ANY($1)",[[free,reserved,linked]]);
+    await client.query("DELETE FROM integrity_history WHERE sha256=$1",[free]);
+    await client.query("DELETE FROM bento_reports WHERE name=$1",[name]);
+  });
+});

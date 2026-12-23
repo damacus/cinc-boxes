@@ -391,7 +391,19 @@ function auditDate(value: string | null) {
   return date;
 }
 
-async function auditHistory(db: DatabaseClient, query: URLSearchParams) {
+export function auditCsv(events:unknown[]) {
+  function cell(value:unknown) {
+    const text=String(value??"").replace(/[\r\n\t]/g," ");
+    return '"'+(/^\s*[=+\-@＝＋－＠]/u.test(text) ? "'" : "")+text.replaceAll('"','""')+'"';
+  }
+  const fields=["createdAt","actor","action","target"];
+  return [fields.join(","),...events.map(event=>{
+    if (!isRecord(event)) throw new Error("Unexpected audit event");
+    return fields.map(key=>cell(event[key])).join(",");
+  })].join("\r\n")+"\r\n";
+}
+
+async function auditHistory(db: DatabaseClient, query: URLSearchParams, exporting=false) {
   const page = Number(query.get("page") ?? 1);
   const limit = Number(query.get("limit") ?? 100);
   if (!Number.isSafeInteger(page) || page < 1 || !Number.isSafeInteger(page * limit) ||
@@ -414,14 +426,14 @@ async function auditHistory(db: DatabaseClient, query: URLSearchParams) {
     ), results AS (SELECT * FROM matches ORDER BY id DESC LIMIT $6 OFFSET $7)
     SELECT (SELECT count(*) FROM matches) AS total,
       jsonb_agg(to_jsonb(results) - 'id' ORDER BY id DESC) AS events FROM results`,
-    [...filters, from, to, limit, (page - 1) * limit]);
+    [...filters, from, to, exporting ? 10000 : limit, exporting ? 0 : (page - 1) * limit]);
   return { page, limit, total: Number(row.total), events: row.events ?? [] };
 }
 
 const endpoints = new Set(["/api/status", "/api/admin/services", "/api/admin/services/revoke",
   "/api/admin/lifecycle", "/api/admin/maintenance", "/api/account", "/api/account/link", "/api/account/unlink",
   "/api/account/logout", "/api/account/code", "/api/account/tokens", "/api/admin/legacy/revoke",
-  "/api/account/tokens/revoke", "/api/admin/access", "/api/admin/audit", "/api/admin/grants", "/api/admin/tokens/revoke"]);
+  "/api/account/tokens/revoke", "/api/admin/access", "/api/admin/audit.csv", "/api/admin/audit", "/api/admin/grants", "/api/admin/tokens/revoke"]);
 
 export async function identityRoute(request: IncomingMessage, response: ServerResponse, url: URL,
   database: DatabaseProvider, env: Env, origin: string, readJson: ReadJson): Promise<boolean> {
@@ -458,6 +470,14 @@ export async function identityRoute(request: IncomingMessage, response: ServerRe
         FROM publisher_grants ORDER BY namespace,user_id`)).rows,
       tokens: await tokens(db, null),
     });
+    if (path === "/api/admin/audit.csv") {
+      const data=await auditHistory(db,url.searchParams,true);
+      if(data.total>10000) problem(400,"Narrow the filters to 10,000 events or fewer.");
+      if(!Array.isArray(data.events)) throw new Error("Invalid audit results");
+      response.writeHead(200,{"Content-Type":"text/csv; charset=utf-8",
+        "Content-Disposition":'attachment; filename="audit.csv"'}).end(auditCsv(data.events));
+      return true;
+    }
     if (path === "/api/admin/audit") return send(await auditHistory(db, url.searchParams));
     problem(405, "Method not allowed.");
   }

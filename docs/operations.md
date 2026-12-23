@@ -1,12 +1,14 @@
 # Registry jobs and recovery
 
-Upgrade all registry replicas to the same schema 7 build before enabling scheduled jobs. The Helm chart shares the application image pin. Override its image tag with a published digest containing the workers. All three jobs are off by default. Each uses a separate Secret and forbids overlapping runs of that job. Pause all three during maintenance.
+Upgrade all registry replicas to the same schema 9 build before enabling scheduled jobs. The Helm chart shares the application image pin. Override its image tag with a published digest containing the workers. All three jobs are off by default. Each uses a separate Secret and forbids overlapping runs of that job. Pause all three during maintenance.
 
 | Helm setting | Default UTC schedule | Secret fields |
 | --- | --- | --- |
 | `operations.integrity.enabled` | Hourly at minute 17 | `DATABASE_URL`, `BOX_S3_BUCKET`, `BOX_S3_ENDPOINT`, read-only S3 credentials and the registry's optional prefix and region |
 | `operations.webhooks.enabled` | Every minute | `DATABASE_URL`, `BOX_WEBHOOK_URL`, `BOX_WEBHOOK_SECRET` |
 | `operations.bento.enabled` | Daily at 02:35 | `BOX_IMPORT_TOKEN` for a Bento publisher |
+
+See [Registry operations](site/src/operations.md) for the administrator dashboard and [Rehearse a restore](restore.md) for the isolated checkpoint drill.
 
 ## Keep the Bento archive current
 

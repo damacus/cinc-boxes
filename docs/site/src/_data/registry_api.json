@@ -4292,6 +4292,375 @@
           }
         }
       }
+    },
+    "/api/admin/operations": {
+      "get": {
+        "tags": [
+          "Administration"
+        ],
+        "operationId": "get_admin_operations",
+        "summary": "Preview storage, sync, integrity and credentials",
+        "x-access": "Administrator",
+        "security": [
+          {
+            "Session": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "parameters": [
+          {
+            "name": "days",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 3650,
+              "default": 90
+            },
+            "in": "query"
+          },
+          {
+            "name": "sha256",
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "in": "query"
+          }
+        ]
+      }
+    },
+    "/api/admin/dependencies": {
+      "get": {
+        "tags": [
+          "Administration"
+        ],
+        "operationId": "get_admin_dependencies",
+        "summary": "Check private dependency availability",
+        "x-access": "Administrator",
+        "security": [
+          {
+            "Session": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        }
+      }
+    },
+    "/api/admin/audit.csv": {
+      "get": {
+        "tags": [
+          "Administration"
+        ],
+        "operationId": "get_admin_audit_csv",
+        "summary": "Export filtered audit events without reasons",
+        "x-access": "Administrator",
+        "security": [
+          {
+            "Session": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "actor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "action",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "target",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Up to 10,000 matching events",
+            "content": {
+              "text/csv": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        }
+      }
+    },
+    "/api/publish/bento-report": {
+      "post": {
+        "operationId": "post_bento_report",
+        "tags": [
+          "Publishing"
+        ],
+        "summary": "Record current Bento variants or run outcome",
+        "security": [
+          {
+            "Token": []
+          },
+          {
+            "Session": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "events": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "subscribed": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "variants": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string"
+                          },
+                          "version": {
+                            "type": "string"
+                          },
+                          "provider": {
+                            "type": "string"
+                          },
+                          "architecture": {
+                            "type": "string"
+                          },
+                          "storage": {
+                            "type": "number"
+                          },
+                          "downloads": {
+                            "type": "number"
+                          },
+                          "transferred": {
+                            "type": "number"
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "version",
+                          "provider",
+                          "architecture",
+                          "storage",
+                          "downloads",
+                          "transferred"
+                        ]
+                      }
+                    },
+                    "releases": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string"
+                          },
+                          "version": {
+                            "type": "string"
+                          },
+                          "uploads": {
+                            "type": "number"
+                          },
+                          "scheduledAt": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "failure": {
+                            "type": "string",
+                            "nullable": true
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "version",
+                          "uploads",
+                          "scheduledAt",
+                          "failure"
+                        ]
+                      }
+                    },
+                    "history": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "attempt": {
+                            "type": "number"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "version": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "event": {
+                            "type": "string"
+                          },
+                          "attemptedAt": {
+                            "type": "string"
+                          },
+                          "delivered": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "attempt",
+                          "name",
+                          "version",
+                          "event",
+                          "attemptedAt",
+                          "delivered"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "events",
+                    "subscribed",
+                    "variants",
+                    "releases",
+                    "history"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed"
+          }
+        },
+        "x-access": "Publisher",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "name",
+                  "failed",
+                  "variants"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "nullable": true
+                  },
+                  "failed": {
+                    "type": "boolean"
+                  },
+                  "variants": {
+                    "type": "array",
+                    "maxItems": 100,
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "provider",
+                        "architecture",
+                        "version",
+                        "held"
+                      ],
+                      "properties": {
+                        "provider": {
+                          "type": "string"
+                        },
+                        "architecture": {
+                          "type": "string"
+                        },
+                        "version": {
+                          "type": "string"
+                        },
+                        "checksum": {
+                          "type": "string"
+                        },
+                        "held": {
+                          "type": "boolean"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {

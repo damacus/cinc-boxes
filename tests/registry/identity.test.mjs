@@ -172,6 +172,25 @@ test("provider-bound accounts, grants, audit, token scope, one-time exchange and
   const history = "/api/admin/audit?from=2024-02-29&to=2024-02-29&action=FiX&actor=" +
     admin.toUpperCase() + "&target=" + namespace.toUpperCase();
   assert.equal((await call(history, publisher)).status, 403);
+  for(const path of ["/api/admin/operations","/api/admin/dependencies","/api/admin/audit.csv"]) {
+    assert.equal((await call(path,publisher)).status,403);
+    assert.equal((await call(path,"")).status,401);
+  }
+  const csv=await call(history.replace("audit?","audit.csv?")+"&page=3&limit=50",owner);
+  assert.match(csv.headers.get("content-type"),/text\/csv/);
+  const lines=(await csv.text()).trim().split("\r\n");
+  assert.equal(lines.length,103);
+  assert.equal(lines[0],"createdAt,actor,action,target");
+  assert.ok(lines.slice(1).every(line=>line.includes('"fixture"') && line.includes(namespace)));
+  const ops=await call("/api/admin/operations",owner);
+  assert.equal(ops.status,200);
+  const summary=await ops.json();
+  for(const value of [token,cli,code,legacy,"token_sha256"]) assert.ok(!JSON.stringify(summary).includes(value));
+  assert.equal((await call("/api/admin/operations?days=0",owner)).status,400);
+  const dep=await (await call("/api/admin/dependencies",owner)).json();
+  assert.equal(dep.database,"available");
+  assert.equal(dep.github,"available");
+  assert.ok(["unavailable","timeout"].includes(dep.objects));
   const older = await (await call(history + "&page=3&limit=50", owner)).json();
   assert.equal(older.total, 102);
   assert.deepEqual(older.events.map(event => event.reason), ["2", "1"]);

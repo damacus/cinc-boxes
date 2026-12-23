@@ -1,3 +1,4 @@
+import { recordBento } from "./dashboard.mts";
 import { checkNamespaceQuota, securityLimits } from "./security.mts";
 import { checkOrigin, sessionDigest } from "./identity.mts";
 import { createHash, randomUUID } from "node:crypto";
@@ -80,7 +81,10 @@ function bearerDigest(request: IncomingMessage) {
 }
 
 async function recordTokenUse(client: DatabaseClient, digest: string) {
-  await client.query(`UPDATE cli_tokens SET last_used_at=clock_timestamp()
+  await client.query(`WITH touched AS (UPDATE service_accounts SET last_used_at=clock_timestamp()
+    WHERE token_sha256=$1 AND revoked_at IS NULL AND expires_at>now()
+    AND (last_used_at IS NULL OR last_used_at < now() - interval '1 minute'))
+    UPDATE cli_tokens SET last_used_at=clock_timestamp()
     WHERE token_sha256=$1 AND revoked_at IS NULL
     AND (last_used_at IS NULL OR last_used_at < now() - interval '1 minute')`, [digest]);
 }
@@ -554,6 +558,14 @@ export function publishing({ database, storage, tar, origin, limits = securityLi
     const name = searchParams.get("box");
     const version = searchParams.get("version");
     const method = request.method;
+    if (pathname === "/api/publish/bento-report" && method === "POST") {
+      const body=await readJson(request);
+      await db.transaction(async client=>{
+        await authorised(client,"bento",digest);
+        await recordBento(client,body);
+      });
+      return {status:200,value:{recorded:true}};
+    }
     if (pathname === "/api/publish/namespace" && (method === "GET" || method === "POST")) {
       const namespace = searchParams.get("namespace") ?? "";
       const body = method === "POST" ? await readJson(request) : null;
