@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.2.0](https://github.com/damacus/cinc-boxes/compare/v0.1.0...v0.2.0) (2026-12-26)
+
+
+### Features
+
+* add box diagnostics, reproducible locks and registry tooling ([#115](https://github.com/damacus/cinc-boxes/issues/115)) ([ffd8983](https://github.com/damacus/cinc-boxes/commit/ffd898388deadb1c834f68301fff1a071b9372fc))
+* add catalogue discovery and a maintainer release workspace ([#114](https://github.com/damacus/cinc-boxes/issues/114)) ([b431998](https://github.com/damacus/cinc-boxes/commit/b431998d260e3c149748636226ac4fd3b3043667))
+* add registry controls, monitoring and lifecycle automation ([#81](https://github.com/damacus/cinc-boxes/issues/81)) ([df7d5ab](https://github.com/damacus/cinc-boxes/commit/df7d5ab50b42307e95ee3a7622738bc94ed32dc5))
+* add registry operations and restore drills ([#116](https://github.com/damacus/cinc-boxes/issues/116)) ([42a276e](https://github.com/damacus/cinc-boxes/commit/42a276efca2bfa6f74755514c313acb34dfa510c))
+* link GitHub and GitLab sign-ins ([#80](https://github.com/damacus/cinc-boxes/issues/80)) ([1ba936d](https://github.com/damacus/cinc-boxes/commit/1ba936d24a26a1a187cf850c7dceaf9e0d4fc823))
+* manage publishers and protect box downloads ([#78](https://github.com/damacus/cinc-boxes/issues/78)) ([f394d91](https://github.com/damacus/cinc-boxes/commit/f394d9177c894850c3336fab44eaa84455dbd988))
+* publish verified release evidence and an operator handbook ([#84](https://github.com/damacus/cinc-boxes/issues/84)) ([939809b](https://github.com/damacus/cinc-boxes/commit/939809bd6d89f75a7193a1d8ef79665593b071fe))
+
+
+### Bug Fixes
+
+* **deps:** update dependency @vitejs/plugin-react to v6.4.0 ([#83](https://github.com/damacus/cinc-boxes/issues/83)) ([eb4365e](https://github.com/damacus/cinc-boxes/commit/eb4365eecff235b1ed680204b7fe43bbb84fc354))
+* **deps:** update dependency vite to v8.4.4 ([#61](https://github.com/damacus/cinc-boxes/issues/61)) ([727298c](https://github.com/damacus/cinc-boxes/commit/727298c1100433e33a532d216385ab2180f45a8c))
+* **deps:** update dependency vite to v8.4.5 ([#76](https://github.com/damacus/cinc-boxes/issues/76)) ([1843de0](https://github.com/damacus/cinc-boxes/commit/1843de06bb80b0ec320e1ec8f7c5fae2665aed84))
+* **deps:** update dependency vite to v8.4.6 ([#120](https://github.com/damacus/cinc-boxes/issues/120)) ([43b65f1](https://github.com/damacus/cinc-boxes/commit/43b65f1693f0b100704467203d48f1e011eeec74))
+* gate Renovate automerge on age and CI ([62ca5e3](https://github.com/damacus/cinc-boxes/commit/62ca5e3a6d856b845b3a39c20e62e555263e32e5))
+
 ## 0.1.0 (2026-12-10)
 
 
