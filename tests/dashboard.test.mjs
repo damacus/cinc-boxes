@@ -1,12 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {forecast} from "../src/capacity.ts";
+import {forecast,sampleWarning} from "../src/capacity.ts";
 import {dependencies,differences,probe} from "../server/dashboard.mts";
 import {auditCsv} from "../server/identity.mts";
 
 test("capacity forecasts respect elapsed days and insufficient growth",()=>{
   const a={day:"2026-01-01",bytes:10}, b={day:"2026-01-05",bytes:30};
   assert.match(forecast([a,b],40,50),/2 days/);
+  assert.match(forecast([a,b],45,50),/1 day remaining/);
+  assert.equal(sampleWarning([],Date.parse("2026-01-07")),"");
+  assert.equal(sampleWarning([a,b],Date.parse("2026-01-06T23:59:59Z")),"");
+  assert.match(sampleWarning([a,b],Date.parse("2026-01-07T00:00:00Z")),/paused.*2026-01-05/);
   assert.match(forecast([a],10,50),/two daily/);
   assert.match(forecast([a,{...b,bytes:9}],9,50),/No net/);
   assert.match(forecast([],51,50),/reached/);

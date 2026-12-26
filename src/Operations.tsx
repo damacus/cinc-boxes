@@ -1,7 +1,7 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { z } from "zod/mini";
 import { useResource } from "./account-api.ts";
-import { forecast } from "./capacity.ts";
+import { forecast, sampleWarning } from "./capacity.ts";
 import { publishedDocs } from "./docs.ts";
 
 const text=z.string(), optional=z.nullable(text);
@@ -16,7 +16,7 @@ const schema=z.object({
 const health=z.object({database:text,objects:text,github:text,gitlab:text});
 const gib=1024**3;
 const size=(bytes:number)=>bytes<1024**2 ? bytes.toLocaleString()+" bytes" : (bytes/gib).toLocaleString(undefined,{maximumFractionDigits:4})+" GiB";
-const date=(value:string|null)=>value ? new Date(value).toLocaleString() : "Never";
+const date=(value:string)=>new Date(value).toLocaleString();
 
 function Dependencies() {
   const {data,error,refresh}=useResource("/api/admin/dependencies",health);
@@ -32,14 +32,34 @@ function Dependencies() {
 export function Operations() {
   const [query,setQuery]=useState("days=90");
   const [capacity,setCapacity]=useState("");
+  const [digest,setDigest]=useState("");
+  const selected=new URLSearchParams(query).get("sha256");
+  const returnToHistory=useRef(false);
+  const heading=useRef<HTMLHeadingElement>(null);
+  const digestInput=useRef<HTMLInputElement>(null);
+  function filterDigest(value:string) {
+    returnToHistory.current=true;
+    const next=new URLSearchParams(query);
+    next.set("sha256",value);
+    setDigest(value);
+    setQuery(next.toString());
+  }
   const {data,error,refresh}=useResource("/api/admin/operations?"+query,schema);
+  useEffect(()=>{
+    if (!returnToHistory.current || (!data && !error)) return;
+    returnToHistory.current=false;
+    (error ? digestInput.current : heading.current)?.focus();
+  },[data,error]);
   const run=data?.sync.find(item=>item.name==="run");
+  const warning=sampleWarning(data?.samples??[]);
+  const updates=data?.sync.filter(item=>item.name!=="run" && (item.failed || item.changes.length));
   const peak=Math.max(1,...(data?.samples??[]).map(item=>item.bytes));
   const now=Date.now();
   return <>
     <Dependencies />
     <form className="form-section" onSubmit={event=>{
       event.preventDefault();
+      returnToHistory.current=false;
       const fields=new FormData(event.currentTarget);
       const next=new URLSearchParams({days:String(fields.get("days")),sha256:String(fields.get("sha256")).trim().toLowerCase()}).toString();
       if(next===query) refresh();
@@ -47,7 +67,7 @@ export function Operations() {
     }}>
       <div className="inline-controls">
         <label>Retention period in days<input type="number" min="1" max="3650" required name="days" defaultValue="90"/></label>
-        <label>Filter checks by SHA-256<input type="search" name="sha256" pattern="[a-fA-F0-9]{64}" placeholder="All digests" /></label>
+        <label>Filter checks by SHA-256<input type="search" name="sha256" ref={digestInput} value={digest} onChange={e=>setDigest(e.target.value.trim())} pattern="[a-fA-F0-9]{64}" placeholder="All digests" /></label>
         <button className="secondary">Update preview</button>
       </div>
     </form>
@@ -60,7 +80,9 @@ export function Operations() {
         </div>
         <small>Read-only estimate. Excludes referenced archives, holds and configured recovery fixtures. No files are deleted.</small>
         <label>Archive capacity in GiB<input type="number" min="0.01" step="any" value={capacity} onChange={e=>setCapacity(e.target.value)} /></label>
-        <strong role="status">{forecast(data.samples,data.usage.bytes,Number(capacity)*gib)}</strong>
+        {warning && <p role="status">{warning}</p>}
+        {(!warning || data.usage.bytes>=Number(capacity)*gib && Number(capacity)>0) &&
+          <strong role="status">{forecast(data.samples,data.usage.bytes,Number(capacity)*gib)}</strong>}
         <small>Based on net daily growth between the first and last samples in the past 30 days. Counts unique registered archives, excluding staging and backups.</small>
         {data.samples.length ? <details open><summary>Daily usage in UTC</summary>
           {data.samples.map(item=><div className="usage-sample" key={item.day}><span>{item.day}</span>
@@ -69,33 +91,37 @@ export function Operations() {
       </div>
       <div className="form-section">
         <h3>Bento sync</h3>
-        <p>{run ? "Last run "+date(run.reportedAt)+(run.failed ? " failed" : " succeeded")+" · Last success "+date(run.successfulAt) : "No completed run reported."}</p>
+        <p>{run ? "Last run "+date(run.reportedAt)+(run.failed ? " failed" : " succeeded")+" · Last success "+(run.successfulAt ? date(run.successfulAt) : "None recorded") : "No completed run reported."}</p>
         <small>Current variants compared with the previous successful check for each box. Only changes, holds and failures appear below.</small>
-        {data.sync.filter(item=>item.name!=="run" && (item.failed || item.changes.length)).map(item=>
+        {run && !run.failed && !updates?.length && <p>No reported changes, holds or failures.</p>}
+        {updates?.map(item=>
           <div key={item.name}><strong>{item.name}{item.failed && " · failed"}</strong> · {date(item.reportedAt)}
           {item.changes.map((change,i)=><p key={i}>{change.version} · {change.provider} / {change.architecture} · {change.change}</p>)}</div>)}
       </div>
       <div className="form-section">
-        <h3>Integrity history</h3>
+        <h3 ref={heading} tabIndex={-1}>Integrity history</h3>
         <a href={publishedDocs+"recovery/"}>Recovery instructions</a>
-        {!data.checks.length && <p>No matching checks recorded.</p>}
+        {selected && <div>Showing checks for <code>{selected}</code>
+          <button type="button" className="secondary" onClick={()=>filterDigest("")}>Show all digests</button></div>}
+        {!data.checks.length && <p>{selected ? "No matching checks recorded." : "No integrity checks recorded yet."}</p>}
         {data.checks.slice(0,100).map((item,i)=><div key={i}>
           <strong>{item.result!=="verified" && "Needs attention · "}{item.result}</strong> · {date(item.checkedAt)}
-          <div><code>{item.sha256}</code></div>
+          {!selected && <div><code>{item.sha256}</code> <button type="button" className="text-button"
+            aria-label={"Filter by digest "+item.sha256} onClick={()=>filterDigest(item.sha256)}>Filter by digest</button></div>}
         </div>)}
         <small>Showing up to 100 latest checks.</small>
       </div>
       <div className="form-section">
         <h3>Credential review</h3>
-        <p>Check credentials expiring within 30 days, never used or idle for 90 days. Ask CLI owners to create replacements before revoking access.</p>
+        <p>Check credentials expiring within 30 days, with no recorded use or idle for 90 days. Ask CLI owners to create replacements before revoking access.</p>
         {!data.credentials.length && <p>No unrevoked credentials.</p>}
         {data.credentials.map((item,i)=>{
           const expiry=item.expires ? Date.parse(item.expires)-now : Infinity;
           const flags=[expiry<=0 ? "Expired" : expiry<=30*86400000 ? "Expiring soon" : "",
-            !item.lastUsed ? "Never used" : now-Date.parse(item.lastUsed)>=90*86400000 ? "Idle" : ""].filter(Boolean);
+            item.lastUsed && now-Date.parse(item.lastUsed)>=90*86400000 ? "Idle" : ""].filter(Boolean);
           return <div key={i}><strong>{[item.kind,item.name,...flags].join(" · ")}</strong>
             <p>Owner {item.owner} {item.namespace && " · "+item.namespace} · Created {date(item.created)}</p>
-            <p>Last use {date(item.lastUsed)} · Expires {date(item.expires)}</p>
+            <p>{item.lastUsed ? "Last use "+date(item.lastUsed) : "No use recorded"} · {item.expires ? "Expires "+date(item.expires) : "No expiry"}</p>
             <a href={item.kind==="service" ? "?view=services" : "?view=tokens"}>Manage {item.kind} credentials</a>
           </div>;
         })}

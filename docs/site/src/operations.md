@@ -9,7 +9,7 @@ Open **Administration → Operations** on the registry. Upgrade the registry bef
 
 ## Capacity and retention
 
-Set an archive capacity in GiB to model the space allocated to unique registered archives. Reserve headroom for staging, metadata, backups and storage overhead separately. The integrity worker records the latest total per UTC day. The estimate divides the space remaining by the daily growth between the earliest and latest samples in the past 30 days. It needs two distinct days and positive growth. Check sample dates before planning purchases. A stopped worker leaves old data.
+Set an archive capacity in GiB to model the space allocated to unique registered archives. Reserve headroom for staging, metadata, backups and storage overhead separately. The integrity worker records the latest total per UTC day. The estimate divides the space remaining by the daily growth between the earliest and latest samples in the past 30 days. It needs two distinct days and positive growth. If the latest sample predates yesterday in UTC, the estimate pauses until the integrity worker updates it. The dashboard still reports when registered bytes reach the selected capacity.
 
 Choose a retention period from 1 to 3,650 days and select **Update preview**. Only unreferenced digests registered before the cutoff count. Existing archives start ageing at upgrade. References from drafts, revoked and published releases, uploads and Vagrant providers protect shared archives. The registry also excludes known Bento holds. Set `BOX_RECOVERY_SHA256` on registry replicas to a comma-separated list of lowercase SHA-256 digests to reserve additional recovery fixtures and operator holds. Invalid digests stop the preview. This estimate never deletes anything.
 
@@ -19,7 +19,7 @@ Publishing runs of `scripts/sync-bento.mts` report each box and a final result u
 
 New and changed variants compare the current numeric release with the last successful report per box, by provider, architecture, version and advertised SHA-256. The first observation marks each variant as new. A source without checksums cannot reveal silent byte changes through metadata. Held variants stay out of publication. Inspect job logs for incomplete downloads or provider mismatches.
 
-Filter integrity history with a full SHA-256. The last 100 matching checks distinguish missing objects, byte mismatches and read errors. Follow [incident response]({{ '/recovery/' | relative_url }}) before repairing releases. History starts with the upgraded worker.
+Select **Filter by digest** beside a check or paste a full SHA-256. Select **Show all digests** to clear the filter. The last 100 matching checks distinguish missing objects, byte mismatches and read errors. Follow [incident response]({{ '/recovery/' | relative_url }}) before repairing releases. History starts with the upgraded worker.
 
 ## Access and evidence
 
