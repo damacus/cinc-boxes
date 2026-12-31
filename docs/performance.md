@@ -18,6 +18,16 @@ Administrators can read `GET /api/admin/statistics`. The top 100 variants by del
 
 See [Prometheus alerting rules](https://prometheus.io/docs/prometheus/latest/configuration/alerting_rules/) and [Grafana dashboard JSON](https://grafana.com/docs/grafana/latest/dashboards/build-dashboards/view-dashboard-json-model/).
 
+## Independent cloud measurements
+
+[Registry performance](https://github.com/damacus/cinc-boxes/actions/workflows/performance.yaml) runs three Ubuntu 24.04 jobs on separate GitHub-hosted runners for pull requests affecting the server, benchmark, Compose setup or lockfile. Use **Run workflow** on a chosen branch for an on-demand measurement. Each job creates fresh PostgreSQL and RustFS volumes, uses temporary credentials and runs one Node registry process. The HTTP client runs in another process on the same VM. No hosted Cinc service or production archive is involved.
+
+Each sample seeds 300 catalogue entries sharing a synthetic 64 MiB object. Four clients alternate a repeated catalogue search and an authenticated metadata read for one box. After warm-up they take 120 samples per endpoint without downloads and repeat with a 64 MiB GET and a 32 MiB range GET. A shared 12 MiB/s budget keeps transfers active during the second phase. The job checks HTTP results, metadata, range boundaries and both SHA-256 digests. It rejects a mixed phase with less than 95% of its elapsed time overlapping at least one transfer.
+
+Read the job summaries or download the three JSON artifacts within 30 days. Compare the median of the three p95 values and retain the spread. Check runner CPU and Node version before comparing commits. RSS covers only the registry process. The five-second sample does not establish a long-term memory trend. Reads per second include client parsing and checks. The archive rate is intentionally capped. These numbers cannot size the public uplink or establish DDoS protection.
+
+To check the harness on a development machine with Docker, run `node scripts/cloud-benchmark.mts` from the checkout after `npm ci`. It takes no target URL. Treat local results in `reports/performance.json` as a smoke test when the machine is busy.
+
 ## Repeatable local benchmark
 
 Point `BOX_TEST_DATABASE_URL` at an empty disposable PostgreSQL instance on 127.0.0.1. The benchmark applies the registry schema and changes the shared download budget. Never use a production database or tunnel.
